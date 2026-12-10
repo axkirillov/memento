@@ -1,5 +1,7 @@
 use crate::catalog::{self, Catalog, Entry, Kind, Locations};
 use crate::links::{self, Target};
+use crate::selection::Selection;
+mod document;
 use gpui::{prelude::*, *};
 use gpui_component::{
     Root, Theme, ThemeMode,
@@ -7,7 +9,20 @@ use gpui_component::{
 };
 use std::{path::Path, sync::Arc, time::Duration};
 
-actions!(memento, [Find, Refresh, Next, Previous, Back, Close, Quit]);
+actions!(
+    memento,
+    [
+        Find,
+        Refresh,
+        Next,
+        Previous,
+        Back,
+        CopyPassage,
+        SelectDocument,
+        Close,
+        Quit
+    ]
+);
 
 const PAPER: u32 = 0xfafbfd;
 const INDEX: u32 = 0xedf1f8;
@@ -24,6 +39,9 @@ struct Viewer {
     kind: Option<Kind>,
     query: Entity<InputState>,
     focus: FocusHandle,
+    document_focus: FocusHandle,
+    selection: Selection,
+    over_link: bool,
     list: UniformListScrollHandle,
     page: ScrollHandle,
     loading: bool,
@@ -52,6 +70,9 @@ impl Viewer {
             kind: None,
             query,
             focus: cx.focus_handle(),
+            document_focus: cx.focus_handle(),
+            selection: Selection::default(),
+            over_link: false,
             list: UniformListScrollHandle::new(),
             page: ScrollHandle::new(),
             loading: false,
@@ -119,6 +140,8 @@ impl Viewer {
 
     fn select(&mut self, row: usize, scroll: bool, cx: &mut Context<Self>) {
         self.selected = row;
+        self.selection = Selection::default();
+        self.over_link = false;
         self.link_task = None;
         self.linked_pages.clear();
         self.link_status = None;
@@ -310,6 +333,8 @@ impl Viewer {
         self.link_task = None;
         self.link_status = None;
         if let Some((_, offset)) = self.linked_pages.pop() {
+            self.selection = Selection::default();
+            self.over_link = false;
             self.page.set_offset(offset);
         }
         cx.notify();
@@ -336,6 +361,8 @@ impl Viewer {
                     let _ = this.update(cx, |this, cx| {
                         match result {
                             Ok(entry) => {
+                                this.selection = Selection::default();
+                                this.over_link = false;
                                 this.linked_pages.push((entry, this.page.offset()));
                                 this.link_status = None;
                                 this.page.set_offset(point(px(0.), px(0.)));
@@ -354,28 +381,15 @@ impl Viewer {
         cx.notify();
     }
 
-    fn linked_text(&self, entry: &Entry, cx: &Context<Self>) -> AnyElement {
-        let links = entry.links();
-        let text = StyledText::new(SharedString::new(entry.body.clone()));
-        if links.is_empty() {
-            return text.into_any_element();
+    fn copy(&self, whole_if_empty: bool, cx: &mut App) {
+        if let Some(entry) = self.current()
+            && let Some(text) = self
+                .selection
+                .excerpt(&entry.body)
+                .or_else(|| whole_if_empty.then_some(entry.body.as_ref()))
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
         }
-        let style = HighlightStyle {
-            color: Some(rgb(FOCUS).into()),
-            underline: Some(UnderlineStyle {
-                thickness: px(1.),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let text = text.with_highlights(links.iter().map(|link| (link.span.clone(), style)));
-        let ranges = links.iter().map(|link| link.span.clone()).collect();
-        let view = cx.weak_entity();
-        InteractiveText::new("document-links", text)
-            .on_click(ranges, move |index, _, cx| {
-                let _ = view.update(cx, |this, cx| this.follow(&links[index].target, cx));
-            })
-            .into_any_element()
     }
 
     fn reader(&self, cx: &Context<Self>) -> Div {
@@ -446,14 +460,12 @@ impl Viewer {
                         .text_sm()
                         .text_color(rgb(FOCUS))
                         .hover(|d| d.underline())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(entry) = this.current() {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    entry.body.to_string(),
-                                ));
-                            }
-                        }))
-                        .child("Copy text"),
+                        .on_click(cx.listener(|this, _, _, cx| this.copy(true, cx)))
+                        .child(if self.selection.range().is_empty() {
+                            "Copy text"
+                        } else {
+                            "Copy selection"
+                        }),
                 )
                 .child(
                     div()
@@ -461,7 +473,7 @@ impl Viewer {
                         .border_color(rgb(0xd8dfe8))
                         .pt_5()
                         .line_height(px(24.))
-                        .child(self.linked_text(entry, cx)),
+                        .child(self.document_text(entry, cx)),
                 );
         } else {
             let (title, hint) = if self.loading {
@@ -521,6 +533,13 @@ impl Render for Viewer {
                 this.query.update(cx, |q, cx| q.focus(window, cx))
             }))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.reload(cx)))
+            .on_action(cx.listener(|this, _: &CopyPassage, _, cx| this.copy(false, cx)))
+            .on_action(cx.listener(|this, _: &SelectDocument, _, cx| {
+                if let Some(entry) = this.current() {
+                    this.selection.all(entry.body.len());
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(|this, _: &Back, _, cx| this.back(cx)))
             .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
@@ -535,6 +554,8 @@ pub fn run() {
         gpui_component::init(cx);
         Theme::change(ThemeMode::Light, None, cx);
         cx.bind_keys([
+            KeyBinding::new("cmd-c", CopyPassage, Some("Document")),
+            KeyBinding::new("cmd-a", SelectDocument, Some("Document")),
             KeyBinding::new("cmd-f", Find, Some("Memento")),
             KeyBinding::new("cmd-r", Refresh, Some("Memento")),
             KeyBinding::new("cmd-left", Back, Some("Memento && !Input")),
