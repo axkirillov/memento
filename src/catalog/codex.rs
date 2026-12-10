@@ -37,16 +37,18 @@ pub(super) fn read(path: &Path) -> Result<Vec<Entry>, Box<dyn std::error::Error>
         let title = slug
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| thread.clone());
-        let source = format!("{} / stage1_outputs / {thread}", path.display());
+        let source = path.display().to_string();
         let updated: i64 = row.get(4)?;
-        entries.push(Entry::new(
+        let mut entry = Entry::new(
             Kind::Memory,
             title,
-            "Codex / thread".into(),
+            format!("Codex / stage1_outputs / {thread}"),
             source,
             body,
             updated.max(0) as u64,
-        ));
+        );
+        entry.database_row = true;
+        entries.push(entry);
     }
     Ok(entries)
 }

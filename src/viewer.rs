@@ -1,4 +1,5 @@
-use crate::catalog::{self, Catalog, Kind, Locations};
+use crate::catalog::{self, Catalog, Entry, Kind, Locations};
+use crate::links::{self, Target};
 use gpui::{prelude::*, *};
 use gpui_component::{
     Root, Theme, ThemeMode,
@@ -6,7 +7,7 @@ use gpui_component::{
 };
 use std::{path::Path, sync::Arc, time::Duration};
 
-actions!(memento, [Find, Refresh, Next, Previous, Close, Quit]);
+actions!(memento, [Find, Refresh, Next, Previous, Back, Close, Quit]);
 
 const PAPER: u32 = 0xfafbfd;
 const INDEX: u32 = 0xedf1f8;
@@ -28,6 +29,9 @@ struct Viewer {
     loading: bool,
     show_issues: bool,
     search_task: Option<Task<()>>,
+    link_task: Option<Task<()>>,
+    linked_pages: Vec<(Entry, Point<Pixels>)>,
+    link_status: Option<String>,
     _subscription: Subscription,
 }
 
@@ -53,6 +57,9 @@ impl Viewer {
             loading: false,
             show_issues: false,
             search_task: None,
+            link_task: None,
+            linked_pages: Vec::new(),
+            link_status: None,
             _subscription: subscription,
         };
         this.reload(cx);
@@ -112,6 +119,9 @@ impl Viewer {
 
     fn select(&mut self, row: usize, scroll: bool, cx: &mut Context<Self>) {
         self.selected = row;
+        self.link_task = None;
+        self.linked_pages.clear();
+        self.link_status = None;
         self.show_issues = false;
         self.page.set_offset(point(px(0.), px(0.)));
         if scroll && row < self.visible.len() {
@@ -263,6 +273,8 @@ impl Viewer {
                         .cursor_pointer()
                         .text_color(rgb(FOCUS))
                         .on_click(cx.listener(|this, _, _, cx| {
+                            this.link_task = None;
+                            this.link_status = None;
                             this.show_issues = !this.show_issues;
                             this.page.set_offset(point(px(0.), px(0.)));
                             cx.notify();
@@ -281,6 +293,89 @@ impl Viewer {
             .strip_prefix(&self.paths.home)
             .map(|p| format!("~/{}", p.display()))
             .unwrap_or_else(|_| source.to_owned())
+    }
+
+    fn current(&self) -> Option<&Entry> {
+        self.linked_pages
+            .last()
+            .map(|(entry, _)| entry)
+            .or_else(|| {
+                self.visible
+                    .get(self.selected)
+                    .map(|id| &self.catalog.entries[*id])
+            })
+    }
+
+    fn back(&mut self, cx: &mut Context<Self>) {
+        self.link_task = None;
+        self.link_status = None;
+        if let Some((_, offset)) = self.linked_pages.pop() {
+            self.page.set_offset(offset);
+        }
+        cx.notify();
+    }
+
+    fn follow(&mut self, target: &str, cx: &mut Context<Self>) {
+        self.link_task = None;
+        self.link_status = None;
+        let source = self
+            .current()
+            .filter(|entry| !entry.database_row)
+            .and_then(|e| e.sources.first())
+            .map(Path::new);
+        match links::resolve(target, source, &self.paths.home) {
+            Ok(Target::Web(url)) => cx.open_url(url.as_str()),
+            Ok(Target::File(path)) if self.linked_pages.len() < 32 => {
+                self.link_status = Some("Opening file…".into());
+                let load = cx.background_executor().spawn(async move {
+                    Entry::linked(&path)
+                        .map_err(|e| format!("Could not open {}: {e}", path.display()))
+                });
+                self.link_task = Some(cx.spawn(async move |this, cx| {
+                    let result = load.await;
+                    let _ = this.update(cx, |this, cx| {
+                        match result {
+                            Ok(entry) => {
+                                this.linked_pages.push((entry, this.page.offset()));
+                                this.link_status = None;
+                                this.page.set_offset(point(px(0.), px(0.)));
+                            }
+                            Err(error) => this.link_status = Some(error),
+                        }
+                        cx.notify();
+                    });
+                }));
+            }
+            Ok(Target::File(_)) => {
+                self.link_status = Some("Go back before opening another linked file.".into())
+            }
+            Err(error) => self.link_status = Some(error.to_string()),
+        }
+        cx.notify();
+    }
+
+    fn linked_text(&self, entry: &Entry, cx: &Context<Self>) -> AnyElement {
+        let links = entry.links();
+        let text = StyledText::new(SharedString::new(entry.body.clone()));
+        if links.is_empty() {
+            return text.into_any_element();
+        }
+        let style = HighlightStyle {
+            color: Some(rgb(FOCUS).into()),
+            underline: Some(UnderlineStyle {
+                thickness: px(1.),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let text = text.with_highlights(links.iter().map(|link| (link.span.clone(), style)));
+        let ranges = links.iter().map(|link| link.span.clone()).collect();
+        let view = cx.weak_entity();
+        InteractiveText::new("document-links", text)
+            .on_click(ranges, move |index, _, cx| {
+                let _ = view.update(cx, |this, cx| this.follow(&links[index].target, cx));
+            })
+            .into_any_element()
     }
 
     fn reader(&self, cx: &Context<Self>) -> Div {
@@ -307,17 +402,17 @@ impl Viewer {
                         .cloned()
                         .map(|message| div().text_sm().child(message)),
                 );
-        } else if let Some(entry) = self
-            .visible
-            .get(self.selected)
-            .map(|id| &self.catalog.entries[*id])
-        {
+        } else if let Some(entry) = self.current() {
             text = text
                 .child(
                     div()
                         .text_sm()
                         .text_color(rgb(QUIET))
-                        .child(entry.kind.label()),
+                        .child(if entry.database_row {
+                            entry.context.clone()
+                        } else {
+                            entry.kind.label().into()
+                        }),
                 )
                 .child(
                     div()
@@ -333,12 +428,16 @@ impl Viewer {
                         .text_xs()
                         .font_family("Menlo")
                         .text_color(rgb(QUIET))
-                        .children(
-                            entry
-                                .sources
-                                .iter()
-                                .map(|source| div().child(self.short_path(source))),
-                        ),
+                        .children(entry.sources.iter().enumerate().map(|(i, source)| {
+                            let path = std::path::PathBuf::from(source);
+                            div()
+                                .id(("source", i))
+                                .cursor_pointer()
+                                .text_color(rgb(FOCUS))
+                                .underline()
+                                .on_click(move |_, _, cx| cx.reveal_path(&path))
+                                .child(self.short_path(source))
+                        })),
                 )
                 .child(
                     div()
@@ -348,9 +447,9 @@ impl Viewer {
                         .text_color(rgb(FOCUS))
                         .hover(|d| d.underline())
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(id) = this.visible.get(this.selected) {
+                            if let Some(entry) = this.current() {
                                 cx.write_to_clipboard(ClipboardItem::new_string(
-                                    this.catalog.entries[*id].body.to_string(),
+                                    entry.body.to_string(),
                                 ));
                             }
                         }))
@@ -362,7 +461,7 @@ impl Viewer {
                         .border_color(rgb(0xd8dfe8))
                         .pt_5()
                         .line_height(px(24.))
-                        .child(SharedString::new(entry.body.clone())),
+                        .child(self.linked_text(entry, cx)),
                 );
         } else {
             let (title, hint) = if self.loading {
@@ -383,7 +482,29 @@ impl Viewer {
             };
             text = text.child(div().text_2xl().child(title)).child(hint);
         }
-        div().min_w_0().flex_1().h_full().child(page.child(text))
+        div()
+            .min_w_0()
+            .flex_1()
+            .h_full()
+            .flex()
+            .flex_col()
+            .when(!self.linked_pages.is_empty() && !self.show_issues, |d| {
+                d.child(
+                    div()
+                        .id("back")
+                        .px_8()
+                        .py_2()
+                        .cursor_pointer()
+                        .text_color(rgb(FOCUS))
+                        .hover(|d| d.underline())
+                        .on_click(cx.listener(|this, _, _, cx| this.back(cx)))
+                        .child("‹ Back"),
+                )
+            })
+            .child(div().min_h_0().flex_1().child(page.child(text)))
+            .when_some(self.link_status.clone(), |d, message| {
+                d.child(div().px_4().py_2().bg(rgb(INDEX)).text_sm().child(message))
+            })
     }
 }
 
@@ -400,6 +521,7 @@ impl Render for Viewer {
                 this.query.update(cx, |q, cx| q.focus(window, cx))
             }))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.reload(cx)))
+            .on_action(cx.listener(|this, _: &Back, _, cx| this.back(cx)))
             .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
             .child(self.index(cx))
@@ -415,6 +537,7 @@ pub fn run() {
         cx.bind_keys([
             KeyBinding::new("cmd-f", Find, Some("Memento")),
             KeyBinding::new("cmd-r", Refresh, Some("Memento")),
+            KeyBinding::new("cmd-left", Back, Some("Memento && !Input")),
             KeyBinding::new("cmd-]", Next, Some("Memento")),
             KeyBinding::new("cmd-[", Previous, Some("Memento")),
             KeyBinding::new("down", Next, Some("Memento && !Input")),
@@ -434,6 +557,7 @@ pub fn run() {
                 items: vec![
                     MenuItem::action("Find", Find),
                     MenuItem::action("Refresh", Refresh),
+                    MenuItem::action("Back from linked file", Back),
                     MenuItem::action("Previous entry", Previous),
                     MenuItem::action("Next entry", Next),
                 ],

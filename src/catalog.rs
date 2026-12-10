@@ -1,9 +1,10 @@
+use crate::links::{self, Link};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::UNIX_EPOCH;
 
 mod codex;
@@ -15,6 +16,7 @@ pub enum Kind {
     Memory,
     Instruction,
     Skill,
+    LinkedFile,
 }
 
 impl Kind {
@@ -23,6 +25,7 @@ impl Kind {
             Self::Memory => "Memory",
             Self::Instruction => "Instruction",
             Self::Skill => "Skill",
+            Self::LinkedFile => "Linked file",
         }
     }
 }
@@ -33,11 +36,37 @@ pub struct Entry {
     pub sources: Vec<String>,
     pub context: String,
     pub body: Arc<str>,
+    pub database_row: bool,
+    links: OnceLock<Arc<[Link]>>,
     updated: u64,
     search: String,
 }
 
 impl Entry {
+    pub fn links(&self) -> Arc<[Link]> {
+        self.links
+            .get_or_init(|| links::in_text(&self.body).into())
+            .clone()
+    }
+
+    pub fn linked(path: &Path) -> io::Result<Self> {
+        let (body, updated) = read_text(path)?;
+        let title = document_title(&body)
+            .or_else(|| path.file_name().and_then(OsStr::to_str))
+            .unwrap_or("Linked file")
+            .chars()
+            .take(200)
+            .collect();
+        Ok(Self::new(
+            Kind::LinkedFile,
+            title,
+            String::new(),
+            path.display().to_string(),
+            body,
+            updated,
+        ))
+    }
+
     fn new(
         kind: Kind,
         title: String,
@@ -54,6 +83,8 @@ impl Entry {
             sources: vec![source],
             context,
             body: body.into(),
+            database_row: false,
+            links: OnceLock::new(),
             updated,
             search,
         }
@@ -114,6 +145,28 @@ impl Locations {
     }
 }
 
+fn read_text(path: &Path) -> io::Result<(String, u64)> {
+    let meta = fs::metadata(path)?;
+    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+        return Err(io::Error::other("not a regular text file under 4 MiB"));
+    }
+    let mut body = String::new();
+    fs::File::open(path)?
+        .take(MAX_FILE_BYTES + 1)
+        .read_to_string(&mut body)?;
+    if body.len() as u64 > MAX_FILE_BYTES || body.contains('\0') {
+        return Err(io::Error::other(
+            "expected a UTF-8 text file of at most 4 MiB",
+        ));
+    }
+    let updated = meta
+        .modified()?
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    Ok((body, updated))
+}
+
 #[derive(Default)]
 struct Scanner {
     catalog: Catalog,
@@ -167,26 +220,7 @@ impl Scanner {
             }
             return;
         }
-        let read = || -> io::Result<_> {
-            let meta = fs::metadata(path)?;
-            if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
-                return Err(io::Error::other("not a regular text file under 4 MiB"));
-            }
-            let mut body = String::new();
-            fs::File::open(path)?
-                .take(MAX_FILE_BYTES + 1)
-                .read_to_string(&mut body)?;
-            if body.len() as u64 > MAX_FILE_BYTES {
-                return Err(io::Error::other("file exceeds 4 MiB"));
-            }
-            let updated = meta
-                .modified()?
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs();
-            Ok((body, updated))
-        };
-        match read() {
+        match read_text(path) {
             Ok((body, updated)) => {
                 let fallback = if kind == Kind::Skill {
                     path.parent().and_then(Path::file_name)

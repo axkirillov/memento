@@ -78,9 +78,28 @@ fn reads_live_and_checkpointed_codex_with_a_quoted_path() {
             catalog.matches("raw summary thread-1", Some(Kind::Memory)),
             vec![0]
         );
-        assert!(catalog.entries[0].sources[0].ends_with("stage1_outputs / thread-1"));
+        assert!(
+            catalog.entries[0]
+                .context
+                .ends_with("stage1_outputs / thread-1")
+        );
+        assert_eq!(Path::new(&catalog.entries[0].sources[0]), db);
     }
     assert!(!db.with_extension("sqlite-wal").exists());
+}
+
+#[test]
+fn linked_files_need_not_be_indexed_and_binary_files_are_rejected() {
+    let (dir, _) = fixture();
+    let path = dir.path().join("notes.txt");
+    file(path.clone(), "# Local notes\n[Follow](index.md)");
+    let entry = Entry::linked(&path).unwrap();
+    assert_eq!(entry.title, "Local notes");
+    assert_eq!(entry.kind, Kind::LinkedFile);
+    assert_eq!(entry.links()[0].target, "index.md");
+    file(path.clone(), "a\0b");
+    assert!(Entry::linked(&path).is_err());
+    assert!(Entry::linked(dir.path()).is_err());
 }
 
 #[test]

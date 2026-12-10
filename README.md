@@ -30,6 +30,8 @@ Memento checks the current directory, any project directories passed on the comm
 
 - **⌘F** focuses search. **⌘]** and **⌘[** move through results, including while searching. After clicking a row, **↓** and **↑** also move the selection.
 - **⌘R** or **Refresh** rereads the sources. The list is virtualized and indexing and search run off the UI thread.
-- **Copy text** copies the selected entry. Markdown is displayed as source, not executed or rendered as remote content.
+- **Click an underlined file link** to read that file inside Memento, even if it is not indexed. Relative links start in the document’s directory. Absolute paths, `~/` paths, `file:` URLs and Markdown reference links also work. Choose **‹ Back** to return without losing your search. Local links open the file, not a particular heading or line. Relative paths in database rows have no document directory.
+- Click a source path above the text to reveal the file in Finder. HTTP and HTTPS links open in your default browser only when clicked. Other URL schemes are not launched.
+- **Copy text** copies the document you are reading. Markdown stays visible as source. Memento never executes a linked file or fetches embedded images.
 
-The index stays in memory. Memento does not send documents anywhere, import chat transcripts, or write to the source files or database tables. Missing optional sources are normal. Unreadable sources and Markdown files over 4 MiB appear under **View source issues**; other entries remain available.
+The index stays in memory. Linked files must be regular UTF-8 text files of at most 4 MiB. Memento does not send documents anywhere, import chat transcripts, or write to the source files or database tables. Missing optional sources are normal. Unreadable sources and Markdown files over 4 MiB appear under **View source issues**; other entries remain available.
