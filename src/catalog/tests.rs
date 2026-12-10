@@ -1,0 +1,97 @@
+use super::*;
+use rusqlite::Connection;
+use std::os::unix::fs::symlink;
+use tempfile::{TempDir, tempdir};
+
+fn fixture() -> (TempDir, Locations) {
+    let dir = tempdir().unwrap();
+    let home = dir.path().to_owned();
+    let paths = Locations {
+        claude: home.join(".claude"),
+        codex: home.join(".codex"),
+        pi: home.join(".pi/agent"),
+        projects: vec![],
+        home,
+    };
+    (dir, paths)
+}
+
+fn file(path: PathBuf, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+#[test]
+fn scans_only_recognized_sources_and_searches_linked_paths_once() {
+    let (_dir, p) = fixture();
+    file(
+        p.claude.join("projects/demo/memory/topic.md"),
+        "---\nname: Branch policy\n---\nRebase locally.",
+    );
+    file(p.claude.join("projects/demo/session.jsonl"), "not memory");
+    file(p.codex.join("memories/MEMORY.md"), "# Compiled notes");
+    file(p.claude.join("CLAUDE.md"), "# Global instruction");
+    let project = p.home.join("development/repos/owner/repo");
+    fs::create_dir_all(project.join(".git")).unwrap();
+    file(project.join("AGENTS.md"), "# Repo instruction");
+    file(
+        p.home.join(".agents/skills/navigate/SKILL.md"),
+        "# Navigate",
+    );
+    fs::create_dir_all(p.pi.join("skills")).unwrap();
+    symlink(
+        p.home.join(".agents/skills/navigate"),
+        p.pi.join("skills/alias"),
+    )
+    .unwrap();
+    symlink(
+        p.claude.join("projects/demo/memory"),
+        p.claude.join("projects/demo/memory/loop"),
+    )
+    .unwrap();
+    let catalog = load(&p);
+    assert!(catalog.issues.is_empty());
+    assert_eq!(catalog.entries.len(), 5);
+    let found = catalog.matches("claude REBASE", Some(Kind::Memory));
+    assert_eq!(catalog.entries[found[0]].title, "Branch policy");
+    assert!(catalog.matches("rebase", Some(Kind::Skill)).is_empty());
+    assert_eq!(catalog.matches("", Some(Kind::Instruction)).len(), 2);
+    let linked = &catalog.entries[catalog.matches("alias navigate", Some(Kind::Skill))[0]];
+    assert_eq!(linked.sources.len(), 2);
+}
+
+#[test]
+fn reads_live_and_checkpointed_codex_with_a_quoted_path() {
+    let (_dir, mut p) = fixture();
+    p.codex = p.home.join("Codex #1?");
+    fs::create_dir_all(&p.codex).unwrap();
+    let db = p.codex.join("memories_1.sqlite");
+    let writer = Connection::open(&db).unwrap();
+    writer.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE stage1_outputs(thread_id TEXT, rollout_slug TEXT, raw_memory TEXT, rollout_summary TEXT, source_updated_at INTEGER); INSERT INTO stage1_outputs VALUES ('thread-1',NULL,'raw note','summary note',100), ('thread-2','Empty','','',101);").unwrap();
+    for catalog in [load(&p), {
+        drop(writer);
+        load(&p)
+    }] {
+        assert!(catalog.issues.is_empty(), "{:?}", catalog.issues);
+        assert_eq!(catalog.entries.len(), 1);
+        assert_eq!(
+            catalog.matches("raw summary thread-1", Some(Kind::Memory)),
+            vec![0]
+        );
+        assert!(catalog.entries[0].sources[0].ends_with("stage1_outputs / thread-1"));
+    }
+    assert!(!db.with_extension("sqlite-wal").exists());
+}
+
+#[test]
+fn missing_roots_are_empty_and_bad_sources_do_not_hide_good_entries() {
+    let (_dir, p) = fixture();
+    let empty = load(&p);
+    assert!(empty.entries.is_empty() && empty.issues.is_empty());
+    file(p.codex.join("memories_1.sqlite"), "not sqlite");
+    file(p.pi.join("skills/test/SKILL.md"), "# Still visible");
+    let partial = load(&p);
+    assert_eq!(partial.entries.len(), 1);
+    assert_eq!(partial.issues.len(), 1);
+    assert!(partial.issues[0].contains("memories_1.sqlite"));
+}

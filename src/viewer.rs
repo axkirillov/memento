@@ -1,0 +1,467 @@
+use crate::catalog::{self, Catalog, Kind, Locations};
+use gpui::{prelude::*, *};
+use gpui_component::{
+    Root, Theme, ThemeMode,
+    input::{Input, InputEvent, InputState},
+};
+use std::{path::Path, sync::Arc, time::Duration};
+
+actions!(memento, [Find, Refresh, Next, Previous, Close, Quit]);
+
+const PAPER: u32 = 0xfafbfd;
+const INDEX: u32 = 0xedf1f8;
+const INK: u32 = 0x192943;
+const QUIET: u32 = 0x53657a;
+const SELECTION: u32 = 0xd6e4fa;
+const FOCUS: u32 = 0x285592;
+
+struct Viewer {
+    paths: Locations,
+    catalog: Arc<Catalog>,
+    visible: Vec<usize>,
+    selected: usize,
+    kind: Option<Kind>,
+    query: Entity<InputState>,
+    focus: FocusHandle,
+    list: UniformListScrollHandle,
+    page: ScrollHandle,
+    loading: bool,
+    show_issues: bool,
+    search_task: Option<Task<()>>,
+    _subscription: Subscription,
+}
+
+impl Viewer {
+    fn new(paths: Locations, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let query =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search titles, text and paths"));
+        let subscription = cx.subscribe(&query, |this, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.filter(cx);
+            }
+        });
+        let mut this = Self {
+            paths,
+            catalog: Arc::default(),
+            visible: vec![],
+            selected: 0,
+            kind: None,
+            query,
+            focus: cx.focus_handle(),
+            list: UniformListScrollHandle::new(),
+            page: ScrollHandle::new(),
+            loading: false,
+            show_issues: false,
+            search_task: None,
+            _subscription: subscription,
+        };
+        this.reload(cx);
+        this.query.update(cx, |input, cx| input.focus(window, cx));
+        this
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        self.loading = true;
+        let paths = self.paths.clone();
+        let scan = cx
+            .background_executor()
+            .spawn(async move { catalog::load(&paths) });
+        cx.spawn(async move |this, cx| {
+            let catalog = scan.await;
+            let _ = this.update(cx, |this, cx| {
+                this.search_task = None;
+                this.catalog = Arc::new(catalog);
+                this.visible.clear();
+                this.selected = 0;
+                this.loading = false;
+                this.show_issues = false;
+                this.filter(cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn filter(&mut self, cx: &mut Context<Self>) {
+        let catalog = self.catalog.clone();
+        let query = self.query.read(cx).value();
+        let kind = self.kind;
+        let pool = cx.background_executor().clone();
+        self.search_task = Some(cx.spawn(async move |this, cx| {
+            if !query.is_empty() {
+                pool.timer(Duration::from_millis(80)).await;
+            }
+            let visible = pool
+                .spawn(async move { catalog.matches(&query, kind) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let selected = this
+                    .visible
+                    .get(this.selected)
+                    .and_then(|id| visible.iter().position(|v| v == id))
+                    .unwrap_or(0);
+                this.visible = visible;
+                this.select(selected, true, cx);
+            });
+        }));
+        cx.notify();
+    }
+
+    fn select(&mut self, row: usize, scroll: bool, cx: &mut Context<Self>) {
+        self.selected = row;
+        self.show_issues = false;
+        self.page.set_offset(point(px(0.), px(0.)));
+        if scroll && row < self.visible.len() {
+            self.list.scroll_to_item(row, ScrollStrategy::Center);
+        }
+        cx.notify();
+    }
+
+    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if !self.visible.is_empty() {
+            self.select(
+                self.selected
+                    .saturating_add_signed(delta)
+                    .min(self.visible.len() - 1),
+                true,
+                cx,
+            );
+        }
+    }
+
+    fn filters(&self, cx: &Context<Self>) -> Div {
+        let mut filters = div().flex().gap_1();
+        for (kind, label) in [
+            (None, "All"),
+            (Some(Kind::Memory), "Memories"),
+            (Some(Kind::Instruction), "Instructions"),
+            (Some(Kind::Skill), "Skills"),
+        ] {
+            filters = filters.child(
+                div()
+                    .id(label)
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .text_sm()
+                    .cursor_pointer()
+                    .when(self.kind == kind, |d| {
+                        d.bg(rgb(FOCUS)).text_color(rgb(0xffffff))
+                    })
+                    .when(self.kind != kind, |d| d.hover(|d| d.bg(rgb(SELECTION))))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.kind = kind;
+                        this.filter(cx);
+                    }))
+                    .child(label),
+            );
+        }
+        filters
+    }
+
+    fn index(&self, cx: &mut Context<Self>) -> Div {
+        let count = if self.loading {
+            "Reading sources…".into()
+        } else {
+            format!(
+                "{} of {} entries",
+                self.visible.len(),
+                self.catalog.entries.len()
+            )
+        };
+        let list =
+            uniform_list(
+                "catalog",
+                self.visible.len(),
+                cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                    range
+                        .map(|row| {
+                            let entry = &this.catalog.entries[this.visible[row]];
+                            div()
+                                .id(row)
+                                .h(px(58.))
+                                .flex()
+                                .flex_col()
+                                .justify_center()
+                                .gap_1()
+                                .px_4()
+                                .cursor_pointer()
+                                .border_l_2()
+                                .border_color(rgb(if row == this.selected { FOCUS } else { INDEX }))
+                                .when(row == this.selected, |d| d.bg(rgb(SELECTION)))
+                                .when(row != this.selected, |d| d.hover(|d| d.bg(rgb(0xe4eaf3))))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.focus.focus(window);
+                                    this.select(row, false, cx);
+                                }))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(entry.title.clone()),
+                                )
+                                .child(
+                                    div().truncate().text_xs().text_color(rgb(QUIET)).child(
+                                        format!("{} / {}", entry.kind.label(), entry.context),
+                                    ),
+                                )
+                        })
+                        .collect()
+                }),
+            )
+            .track_scroll(self.list.clone())
+            .min_h_0()
+            .flex_1();
+        div()
+            .w(px(350.))
+            .flex_none()
+            .h_full()
+            .bg(rgb(INDEX))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .px_4()
+                    .pt_4()
+                    .pb_3()
+                    .child(Input::new(&self.query))
+                    .child(self.filters(cx)),
+            )
+            .child(list)
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .p_3()
+                    .text_sm()
+                    .text_color(rgb(QUIET))
+                    .child(count)
+                    .child(
+                        div()
+                            .id("refresh")
+                            .cursor_pointer()
+                            .text_color(rgb(FOCUS))
+                            .hover(|d| d.underline())
+                            .on_click(cx.listener(|this, _, _, cx| this.reload(cx)))
+                            .child("Refresh"),
+                    ),
+            )
+            .when(!self.catalog.issues.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id("issues")
+                        .px_3()
+                        .pb_3()
+                        .text_sm()
+                        .cursor_pointer()
+                        .text_color(rgb(FOCUS))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_issues = !this.show_issues;
+                            this.page.set_offset(point(px(0.), px(0.)));
+                            cx.notify();
+                        }))
+                        .child(if self.show_issues {
+                            "Back to entry".into()
+                        } else {
+                            format!("View source issues ({})", self.catalog.issues.len())
+                        }),
+                )
+            })
+    }
+
+    fn short_path(&self, source: &str) -> String {
+        Path::new(source)
+            .strip_prefix(&self.paths.home)
+            .map(|p| format!("~/{}", p.display()))
+            .unwrap_or_else(|_| source.to_owned())
+    }
+
+    fn reader(&self, cx: &Context<Self>) -> Div {
+        let page = div()
+            .id("reader-scroll")
+            .track_scroll(&self.page)
+            .overflow_y_scroll()
+            .size_full();
+        let mut text = div()
+            .flex()
+            .flex_col()
+            .max_w(px(840.))
+            .py_8()
+            .px_8()
+            .gap_4();
+        if self.show_issues {
+            text = text
+                .child(div().text_2xl().child("Sources not loaded"))
+                .child("Other sources remain available. Refresh to try again.")
+                .children(
+                    self.catalog
+                        .issues
+                        .iter()
+                        .cloned()
+                        .map(|message| div().text_sm().child(message)),
+                );
+        } else if let Some(entry) = self
+            .visible
+            .get(self.selected)
+            .map(|id| &self.catalog.entries[*id])
+        {
+            text = text
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(QUIET))
+                        .child(entry.kind.label()),
+                )
+                .child(
+                    div()
+                        .text_2xl()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(entry.title.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .text_xs()
+                        .font_family("Menlo")
+                        .text_color(rgb(QUIET))
+                        .children(
+                            entry
+                                .sources
+                                .iter()
+                                .map(|source| div().child(self.short_path(source))),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("copy")
+                        .cursor_pointer()
+                        .text_sm()
+                        .text_color(rgb(FOCUS))
+                        .hover(|d| d.underline())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(id) = this.visible.get(this.selected) {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    this.catalog.entries[*id].body.to_string(),
+                                ));
+                            }
+                        }))
+                        .child("Copy text"),
+                )
+                .child(
+                    div()
+                        .border_t_1()
+                        .border_color(rgb(0xd8dfe8))
+                        .pt_5()
+                        .line_height(px(24.))
+                        .child(SharedString::new(entry.body.clone())),
+                );
+        } else {
+            let (title, hint) = if self.loading {
+                (
+                    "Reading your collection…",
+                    "Memories, instructions and skills will appear here.",
+                )
+            } else if self.catalog.entries.is_empty() {
+                (
+                    "No entries found",
+                    "Refresh after adding a memory, instruction file or skill. You can also pass a project directory when starting Memento.",
+                )
+            } else {
+                (
+                    "No matching entries",
+                    "Try fewer words or choose All to search every kind of entry.",
+                )
+            };
+            text = text.child(div().text_2xl().child(title)).child(hint);
+        }
+        div().min_w_0().flex_1().h_full().child(page.child(text))
+    }
+}
+
+impl Render for Viewer {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .key_context("Memento")
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .bg(rgb(PAPER))
+            .text_color(rgb(INK))
+            .on_action(cx.listener(|this, _: &Find, window, cx| {
+                this.query.update(cx, |q, cx| q.focus(window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.reload(cx)))
+            .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
+            .child(self.index(cx))
+            .child(self.reader(cx))
+    }
+}
+
+pub fn run() {
+    let locations = Locations::local();
+    Application::new().run(move |cx: &mut App| {
+        gpui_component::init(cx);
+        Theme::change(ThemeMode::Light, None, cx);
+        cx.bind_keys([
+            KeyBinding::new("cmd-f", Find, Some("Memento")),
+            KeyBinding::new("cmd-r", Refresh, Some("Memento")),
+            KeyBinding::new("cmd-]", Next, Some("Memento")),
+            KeyBinding::new("cmd-[", Previous, Some("Memento")),
+            KeyBinding::new("down", Next, Some("Memento && !Input")),
+            KeyBinding::new("up", Previous, Some("Memento && !Input")),
+            KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("cmd-w", Close, None),
+        ]);
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(|_: &Close, cx| cx.quit());
+        cx.set_menus(vec![
+            Menu {
+                name: "Memento".into(),
+                items: vec![MenuItem::action("Quit Memento", Quit)],
+            },
+            Menu {
+                name: "Collection".into(),
+                items: vec![
+                    MenuItem::action("Find", Find),
+                    MenuItem::action("Refresh", Refresh),
+                    MenuItem::action("Previous entry", Previous),
+                    MenuItem::action("Next entry", Next),
+                ],
+            },
+        ]);
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        let bounds = Bounds::centered(None, size(px(1080.), px(730.)), cx);
+        cx.open_window(
+            WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Memento".into()),
+                    ..Default::default()
+                }),
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(720.), px(420.))),
+                ..Default::default()
+            },
+            |window, cx| {
+                let view = cx.new(|cx| Viewer::new(locations, window, cx));
+                cx.new(|cx| Root::new(view, window, cx))
+            },
+        )
+        .expect("Memento could not open its window");
+        cx.activate(true);
+    });
+}
