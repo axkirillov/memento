@@ -350,35 +350,59 @@ impl Viewer {
             .map(Path::new);
         match links::resolve(target, source, &self.paths.home) {
             Ok(Target::Web(url)) => cx.open_url(url.as_str()),
-            Ok(Target::File(path)) if self.linked_pages.len() < 32 => {
-                self.link_status = Some("Opening file…".into());
-                let load = cx.background_executor().spawn(async move {
-                    Entry::linked(&path)
-                        .map_err(|e| format!("Could not open {}: {e}", path.display()))
-                });
-                self.link_task = Some(cx.spawn(async move |this, cx| {
-                    let result = load.await;
-                    let _ = this.update(cx, |this, cx| {
-                        match result {
-                            Ok(entry) => {
-                                this.selection = Selection::default();
-                                this.over_link = false;
-                                this.linked_pages.push((entry, this.page.offset()));
-                                this.link_status = None;
-                                this.page.set_offset(point(px(0.), px(0.)));
-                            }
-                            Err(error) => this.link_status = Some(error),
-                        }
-                        cx.notify();
-                    });
-                }));
-            }
-            Ok(Target::File(_)) => {
-                self.link_status = Some("Go back before opening another linked file.".into())
-            }
+            Ok(Target::File(path)) => self.open_file(path, cx),
             Err(error) => self.link_status = Some(error.to_string()),
         }
         cx.notify();
+    }
+
+    fn open_file(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        self.link_task = None;
+        let same_page = self
+            .linked_pages
+            .last()
+            .is_some_and(|(entry, _)| entry.sources.iter().any(|source| Path::new(source) == path));
+        if !same_page && self.linked_pages.len() >= 32 {
+            self.link_status = Some("Go back before opening another linked file.".into());
+            cx.notify();
+            return;
+        }
+        self.link_status = Some("Opening file…".into());
+        let load = cx.background_executor().spawn(async move {
+            Entry::linked(&path).map_err(|e| format!("Could not open {}: {e}", path.display()))
+        });
+        self.link_task = Some(cx.spawn(async move |this, cx| {
+            let result = load.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(entry) => {
+                        this.selection = Selection::default();
+                        this.over_link = false;
+                        if same_page && let Some((current, _)) = this.linked_pages.last_mut() {
+                            *current = entry;
+                        } else {
+                            this.linked_pages.push((entry, this.page.offset()));
+                        }
+                        this.link_status = None;
+                        this.page.set_offset(point(px(0.), px(0.)));
+                    }
+                    Err(error) => this.link_status = Some(error),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn open_source(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.current().is_some_and(|entry| entry.database_row) {
+            self.kind = Some(Kind::Memory);
+            self.query
+                .update(cx, |input, cx| input.set_value(path.to_owned(), window, cx));
+            self.filter(cx);
+        } else {
+            self.open_file(path.into(), cx);
+        }
     }
 
     fn copy(&self, whole_if_empty: bool, cx: &mut App) {
@@ -443,13 +467,15 @@ impl Viewer {
                         .font_family("Menlo")
                         .text_color(rgb(QUIET))
                         .children(entry.sources.iter().enumerate().map(|(i, source)| {
-                            let path = std::path::PathBuf::from(source);
+                            let path = source.clone();
                             div()
                                 .id(("source", i))
                                 .cursor_pointer()
                                 .text_color(rgb(FOCUS))
                                 .underline()
-                                .on_click(move |_, _, cx| cx.reveal_path(&path))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_source(&path, window, cx)
+                                }))
                                 .child(self.short_path(source))
                         })),
                 )
