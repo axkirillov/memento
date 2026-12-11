@@ -166,7 +166,7 @@ impl Viewer {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::move_to_trash;
 
     #[test]
     fn refuses_a_source_replaced_by_a_directory() {
