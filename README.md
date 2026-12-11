@@ -1,6 +1,6 @@
 # Memento
 
-Memento is a read-only macOS app for finding what your coding agents remember and which instructions they use. Pick an entry to read its original text and source path. Search matches every word you enter against titles, content and paths; the newest entries appear first. Use the Memories, Instructions and Skills filters to narrow the list.
+Memento is a macOS app for finding what your coding agents remember and which instructions they use. Pick an entry to read its original text and source path. Search matches every word you enter against titles, content and paths; the newest entries appear first. Use the Memories, Instructions and Skills filters to narrow the list.
 
 ## Run
 
@@ -32,6 +32,7 @@ Memento checks the current directory, any project directories passed on the comm
 - **⌘R** or **Refresh** rereads the sources. The list is virtualized and indexing and search run off the UI thread.
 - **Click an underlined file link** to read that file inside Memento, even if it is not indexed. Relative links start in the document’s directory. Absolute paths, `~/` paths, `file:` URLs and Markdown reference links also work. Choose **‹ Back** to return without losing your search. Local links open the file, not a particular heading or line. Relative paths in database rows have no document directory.
 - Right-click a result in the left list, a source path above the text, or a file link in the document and choose **Copy file path**. This copies the absolute path without opening the file. If a result has several source paths, choose the one to copy. On a web link, choose **Copy link address** instead.
+- To remove an indexed file, right-click its result or source path and choose **Move to Trash…**. If several paths are listed, choose one. Confirm the full path; Memento moves that item to the macOS Trash and refreshes the list. You can restore it from Finder. For a skill, only `SKILL.md` is moved, not its folder. Database rows and document links have no Trash action.
 - Click a source path above the text to open the file in Memento. For a Codex database row, clicking the database path searches its memories instead of opening the binary file. HTTP and HTTPS links open in your default browser only when clicked. Other URL schemes are not launched.
 - Drag across text and press **⌘C** to copy just that passage. Double-click selects a word; triple-click selects a line. With the document focused, **⌘A** selects its full text. Dragging across a link selects it instead of opening it. Markdown stays visible as source. Memento never executes a linked file or fetches embedded images.
 

@@ -34,15 +34,31 @@ fn file_item(label: impl Into<SharedString>, path: &Path) -> PopupMenuItem {
     }
 }
 
+fn move_to_trash(path: &Path) -> Result<(), String> {
+    use objc2_foundation::{NSFileManager, NSURL};
+    let kind = path
+        .symlink_metadata()
+        .map_err(|e| e.to_string())?
+        .file_type();
+    if !(kind.is_file() || kind.is_symlink()) {
+        return Err("not a file or symbolic link".into());
+    }
+    let url = NSURL::from_file_path(path).ok_or("invalid file path")?;
+    NSFileManager::defaultManager()
+        .trashItemAtURL_resultingItemURL_error(&url, None)
+        .map_err(|e| e.to_string())
+}
+
 impl Viewer {
     pub(super) fn show_source_menu(
         &mut self,
         sources: &[String],
+        can_trash: bool,
         position: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let items = match sources {
+        let mut items = match sources {
             [] => return,
             [source] => vec![file_item("Copy file path", Path::new(source))],
             sources => std::iter::once(PopupMenuItem::label("Copy file path"))
@@ -53,7 +69,55 @@ impl Viewer {
                 )
                 .collect(),
         };
+        if can_trash {
+            items.push(PopupMenuItem::separator());
+            for source in sources {
+                let Ok(path) = std::path::absolute(source) else {
+                    continue;
+                };
+                let label = if sources.len() == 1 {
+                    "Move to Trash…".to_owned()
+                } else {
+                    format!("Move to Trash… {}", self.short_path(source))
+                };
+                let viewer = cx.weak_entity();
+                items.push(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    let _ = viewer.update(cx, |this, cx| this.confirm_trash(&path, window, cx));
+                }));
+            }
+        }
         self.show_copy_menu(items, position, window, cx);
+    }
+
+    fn confirm_trash(&self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Move this file to the Trash?",
+            path.to_str(),
+            &["Cancel", "Move to Trash"],
+            cx,
+        );
+        let path = path.to_owned();
+        cx.spawn(async move |this, cx| {
+            if answer.await != Ok(1) {
+                return;
+            }
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    move_to_trash(&path)
+                        .map_err(|error| format!("Could not trash {}: {error}", path.display()))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(()) => this.reload(cx),
+                Err(error) => {
+                    this.link_status = Some(error);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn show_link_menu(
@@ -97,5 +161,19 @@ impl Viewer {
         });
         cx.stop_propagation();
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refuses_a_source_replaced_by_a_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("SKILL.md");
+        std::fs::create_dir(&path).unwrap();
+        assert!(move_to_trash(&path).is_err());
+        assert!(path.is_dir());
     }
 }

@@ -47,6 +47,7 @@ struct Viewer {
     list: UniformListScrollHandle,
     page: ScrollHandle,
     loading: bool,
+    reload_pending: bool,
     show_issues: bool,
     search_task: Option<Task<()>>,
     link_task: Option<Task<()>>,
@@ -79,6 +80,7 @@ impl Viewer {
             list: UniformListScrollHandle::new(),
             page: ScrollHandle::new(),
             loading: false,
+            reload_pending: false,
             show_issues: false,
             search_task: None,
             link_task: None,
@@ -94,6 +96,7 @@ impl Viewer {
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         if self.loading {
+            self.reload_pending = true;
             return;
         }
         self.loading = true;
@@ -110,7 +113,11 @@ impl Viewer {
                 this.selected = 0;
                 this.loading = false;
                 this.show_issues = false;
-                this.filter(cx);
+                if std::mem::take(&mut this.reload_pending) {
+                    this.reload(cx);
+                } else {
+                    this.filter(cx);
+                }
             });
         })
         .detach();
@@ -218,6 +225,7 @@ impl Viewer {
                         .map(|row| {
                             let entry = &this.catalog.entries[this.visible[row]];
                             let sources = entry.sources.clone();
+                            let can_trash = !entry.database_row;
                             div()
                                 .id(row)
                                 .h(px(58.))
@@ -238,7 +246,13 @@ impl Viewer {
                                 .on_mouse_down(
                                     MouseButton::Right,
                                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                                        this.show_source_menu(&sources, event.position, window, cx);
+                                        this.show_source_menu(
+                                            &sources,
+                                            can_trash,
+                                            event.position,
+                                            window,
+                                            cx,
+                                        );
                                     }),
                                 )
                                 .child(
@@ -423,6 +437,9 @@ impl Viewer {
     fn source_row(&self, index: usize, source: &str, cx: &Context<Self>) -> impl IntoElement {
         let open_path = source.to_owned();
         let copy_path = source.to_owned();
+        let can_trash = self
+            .current()
+            .is_some_and(|entry| !entry.database_row && entry.kind != Kind::LinkedFile);
         div()
             .id(("source", index))
             .text_xs()
@@ -438,6 +455,7 @@ impl Viewer {
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     this.show_source_menu(
                         std::slice::from_ref(&copy_path),
+                        can_trash,
                         event.position,
                         window,
                         cx,

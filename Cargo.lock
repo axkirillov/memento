@@ -3416,6 +3416,7 @@ dependencies = [
  "gpui",
  "gpui-component",
  "markdown",
+ "objc2-foundation",
  "percent-encoding",
  "rusqlite",
  "tempfile",

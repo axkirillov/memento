@@ -210,7 +210,10 @@ impl Scanner {
                 return;
             }
         };
-        let source = path.display().to_string();
+        let Some(source) = path.to_str().map(str::to_owned) else {
+            self.issue(path, "source path is not UTF-8");
+            return;
+        };
         if let Some(index) = self.known_files.get(&canonical) {
             let entry = &mut self.catalog.entries[*index];
             if !entry.sources.contains(&source) {
