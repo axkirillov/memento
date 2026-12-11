@@ -405,6 +405,52 @@ impl Viewer {
         }
     }
 
+    fn copy_file_path(&mut self, source: &str, cx: &mut Context<Self>) {
+        match std::path::absolute(source) {
+            Ok(path) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()))
+            }
+            Err(error) => {
+                self.link_status = Some(format!("Could not copy file path: {error}"));
+                cx.notify();
+            }
+        }
+    }
+
+    fn source_row(&self, index: usize, source: &str, cx: &Context<Self>) -> Div {
+        let open_path = source.to_owned();
+        let copy_path = source.to_owned();
+        div()
+            .flex()
+            .items_baseline()
+            .gap_3()
+            .text_xs()
+            .text_color(rgb(FOCUS))
+            .child(
+                div()
+                    .id(("source", index))
+                    .min_w_0()
+                    .font_family("Menlo")
+                    .cursor_pointer()
+                    .underline()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_source(&open_path, window, cx)
+                    }))
+                    .child(self.short_path(source)),
+            )
+            .child(
+                div()
+                    .id(("copy-path", index))
+                    .flex_none()
+                    .cursor_pointer()
+                    .hover(|d| d.underline())
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.copy_file_path(&copy_path, cx)),
+                    )
+                    .child("Copy file path"),
+            )
+    }
+
     fn copy(&self, whole_if_empty: bool, cx: &mut App) {
         if let Some(entry) = self.current()
             && let Some(text) = self
@@ -459,25 +505,13 @@ impl Viewer {
                         .child(entry.title.clone()),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .text_xs()
-                        .font_family("Menlo")
-                        .text_color(rgb(QUIET))
-                        .children(entry.sources.iter().enumerate().map(|(i, source)| {
-                            let path = source.clone();
-                            div()
-                                .id(("source", i))
-                                .cursor_pointer()
-                                .text_color(rgb(FOCUS))
-                                .underline()
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_source(&path, window, cx)
-                                }))
-                                .child(self.short_path(source))
-                        })),
+                    div().flex().flex_col().gap_1().children(
+                        entry
+                            .sources
+                            .iter()
+                            .enumerate()
+                            .map(|(i, source)| self.source_row(i, source, cx)),
+                    ),
                 )
                 .child(
                     div()
