@@ -117,7 +117,8 @@ impl Viewer {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::link_at;
+    use crate::links;
 
     #[test]
     fn context_target_is_the_link_under_the_pointer() {
