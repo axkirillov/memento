@@ -8,6 +8,16 @@ fn hit(layout: &TextLayout, point: Point<Pixels>, body: &str) -> (usize, bool) {
     (body.floor_char_boundary(at.min(body.len())), inside)
 }
 
+fn link_at(links: &[links::Link], (at, inside): (usize, bool)) -> Option<&str> {
+    if !inside {
+        return None;
+    }
+    links
+        .iter()
+        .find(|link| link.span.contains(&at))
+        .map(|link| link.target.as_str())
+}
+
 impl Viewer {
     pub(super) fn document_text(&self, entry: &Entry, cx: &Context<Self>) -> impl IntoElement {
         let links = entry.links();
@@ -38,6 +48,9 @@ impl Viewer {
         let move_body = body.clone();
         let up_body = body.clone();
         let hover_links = links.clone();
+        let menu_links = links.clone();
+        let menu_layout = layout.clone();
+        let menu_body = body.clone();
         div()
             .id("document-text")
             .key_context("Document")
@@ -57,11 +70,19 @@ impl Viewer {
                     cx.notify();
                 }),
             )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    if let Some(target) =
+                        link_at(&menu_links, hit(&menu_layout, event.position, &menu_body))
+                    {
+                        this.show_link_menu(target, event.position, window, cx);
+                    }
+                }),
+            )
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
                 let (at, inside) = hit(&moving, event.position, &move_body);
-                let link = !event.dragging()
-                    && inside
-                    && hover_links.iter().any(|link| link.span.contains(&at));
+                let link = !event.dragging() && link_at(&hover_links, (at, inside)).is_some();
                 let changed = event.dragging() && this.selection.drag(at);
                 if changed || this.over_link != link {
                     this.over_link = link;
@@ -73,10 +94,9 @@ impl Viewer {
                 cx.listener(move |this, event: &MouseUpEvent, _, cx| {
                     let (at, inside) = hit(&up, event.position, &up_body);
                     if this.selection.release(at)
-                        && inside
-                        && let Some(link) = links.iter().find(|l| l.span.contains(&at))
+                        && let Some(target) = link_at(&links, (at, inside))
                     {
-                        this.follow(&link.target, cx);
+                        this.follow(target, cx);
                     }
                     cx.notify();
                 }),
@@ -92,5 +112,21 @@ impl Viewer {
                 }),
             )
             .child(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn context_target_is_the_link_under_the_pointer() {
+        let text = "[one](./a.md) [two](https://example.org)";
+        let links = links::in_text(text);
+        let at = text.find("two").unwrap();
+        assert_eq!(link_at(&links, (0, true)), Some("./a.md"));
+        assert_eq!(link_at(&links, (at, true)), Some("https://example.org"));
+        assert_eq!(link_at(&links, (at, false)), None);
+        assert_eq!(link_at(&links, (text.find(' ').unwrap(), true)), None);
     }
 }

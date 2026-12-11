@@ -1,7 +1,9 @@
 use crate::catalog::{self, Catalog, Entry, Kind, Locations};
 use crate::links::{self, Target};
 use crate::selection::Selection;
+mod copy_menu;
 mod document;
+use copy_menu::CopyMenu;
 use gpui::{prelude::*, *};
 use gpui_component::{
     Root, Theme, ThemeMode,
@@ -50,6 +52,7 @@ struct Viewer {
     link_task: Option<Task<()>>,
     linked_pages: Vec<(Entry, Point<Pixels>)>,
     link_status: Option<String>,
+    copy_menu: Option<CopyMenu>,
     _subscription: Subscription,
 }
 
@@ -81,6 +84,7 @@ impl Viewer {
             link_task: None,
             linked_pages: Vec::new(),
             link_status: None,
+            copy_menu: None,
             _subscription: subscription,
         };
         this.reload(cx);
@@ -213,6 +217,7 @@ impl Viewer {
                     range
                         .map(|row| {
                             let entry = &this.catalog.entries[this.visible[row]];
+                            let sources = entry.sources.clone();
                             div()
                                 .id(row)
                                 .h(px(58.))
@@ -230,6 +235,12 @@ impl Viewer {
                                     this.focus.focus(window);
                                     this.select(row, false, cx);
                                 }))
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                        this.show_source_menu(&sources, event.position, window, cx);
+                                    }),
+                                )
                                 .child(
                                     div()
                                         .truncate()
@@ -340,15 +351,19 @@ impl Viewer {
         cx.notify();
     }
 
-    fn follow(&mut self, target: &str, cx: &mut Context<Self>) {
-        self.link_task = None;
-        self.link_status = None;
+    fn resolve_link(&self, target: &str) -> Result<Target, &'static str> {
         let source = self
             .current()
             .filter(|entry| !entry.database_row)
             .and_then(|e| e.sources.first())
             .map(Path::new);
-        match links::resolve(target, source, &self.paths.home) {
+        links::resolve(target, source, &self.paths.home)
+    }
+
+    fn follow(&mut self, target: &str, cx: &mut Context<Self>) {
+        self.link_task = None;
+        self.link_status = None;
+        match self.resolve_link(target) {
             Ok(Target::Web(url)) => cx.open_url(url.as_str()),
             Ok(Target::File(path)) => self.open_file(path, cx),
             Err(error) => self.link_status = Some(error.to_string()),
@@ -405,58 +420,36 @@ impl Viewer {
         }
     }
 
-    fn copy_file_path(&mut self, source: &str, cx: &mut Context<Self>) {
-        match std::path::absolute(source) {
-            Ok(path) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()))
-            }
-            Err(error) => {
-                self.link_status = Some(format!("Could not copy file path: {error}"));
-                cx.notify();
-            }
-        }
-    }
-
-    fn source_row(&self, index: usize, source: &str, cx: &Context<Self>) -> Div {
+    fn source_row(&self, index: usize, source: &str, cx: &Context<Self>) -> impl IntoElement {
         let open_path = source.to_owned();
         let copy_path = source.to_owned();
         div()
-            .flex()
-            .items_baseline()
-            .gap_3()
+            .id(("source", index))
             .text_xs()
             .text_color(rgb(FOCUS))
-            .child(
-                div()
-                    .id(("source", index))
-                    .min_w_0()
-                    .font_family("Menlo")
-                    .cursor_pointer()
-                    .underline()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_source(&open_path, window, cx)
-                    }))
-                    .child(self.short_path(source)),
+            .font_family("Menlo")
+            .cursor_pointer()
+            .underline()
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.open_source(&open_path, window, cx)),
             )
-            .child(
-                div()
-                    .id(("copy-path", index))
-                    .flex_none()
-                    .cursor_pointer()
-                    .hover(|d| d.underline())
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.copy_file_path(&copy_path, cx)),
-                    )
-                    .child("Copy file path"),
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.show_source_menu(
+                        std::slice::from_ref(&copy_path),
+                        event.position,
+                        window,
+                        cx,
+                    );
+                }),
             )
+            .child(self.short_path(source))
     }
 
-    fn copy(&self, whole_if_empty: bool, cx: &mut App) {
+    fn copy_selection(&self, cx: &mut App) {
         if let Some(entry) = self.current()
-            && let Some(text) = self
-                .selection
-                .excerpt(&entry.body)
-                .or_else(|| whole_if_empty.then_some(entry.body.as_ref()))
+            && let Some(text) = self.selection.excerpt(&entry.body)
         {
             cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
         }
@@ -512,20 +505,6 @@ impl Viewer {
                             .enumerate()
                             .map(|(i, source)| self.source_row(i, source, cx)),
                     ),
-                )
-                .child(
-                    div()
-                        .id("copy")
-                        .cursor_pointer()
-                        .text_sm()
-                        .text_color(rgb(FOCUS))
-                        .hover(|d| d.underline())
-                        .on_click(cx.listener(|this, _, _, cx| this.copy(true, cx)))
-                        .child(if self.selection.range().is_empty() {
-                            "Copy text"
-                        } else {
-                            "Copy selection"
-                        }),
                 )
                 .child(
                     div()
@@ -593,7 +572,7 @@ impl Render for Viewer {
                 this.query.update(cx, |q, cx| q.focus(window, cx))
             }))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.reload(cx)))
-            .on_action(cx.listener(|this, _: &CopyPassage, _, cx| this.copy(false, cx)))
+            .on_action(cx.listener(|this, _: &CopyPassage, _, cx| this.copy_selection(cx)))
             .on_action(cx.listener(|this, _: &SelectDocument, _, cx| {
                 if let Some(entry) = this.current() {
                     this.selection.all(entry.body.len());
@@ -605,6 +584,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
             .child(self.index(cx))
             .child(self.reader(cx))
+            .when_some(self.copy_menu.as_ref(), |d, menu| d.child(menu.overlay()))
     }
 }
 
