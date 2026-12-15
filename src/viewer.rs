@@ -1,15 +1,26 @@
 use crate::catalog::{self, Catalog, Entry, Kind, Locations};
+use crate::chat::{Chat, ChatEvent};
+use crate::editor::{self, Editor, EditorEvent};
 use crate::links::{self, Target};
+use crate::palette::{self, Palette, PaletteEvent};
+use crate::plugins::{self, Event, FileContext, Plugin, Request, When};
 use crate::selection::Selection;
+mod commands;
 mod copy_menu;
 mod document;
+use commands::Command;
 use copy_menu::CopyMenu;
+use futures::{StreamExt, channel::mpsc};
 use gpui::{prelude::*, *};
 use gpui_component::{
     Root, Theme, ThemeMode,
     input::{Input, InputEvent, InputState},
 };
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 actions!(
     memento,
@@ -21,6 +32,9 @@ actions!(
         Back,
         CopyPassage,
         SelectDocument,
+        OpenPalette,
+        Save,
+        FocusEditor,
         Close,
         Quit
     ]
@@ -54,7 +68,21 @@ struct Viewer {
     linked_pages: Vec<(Entry, Point<Pixels>)>,
     link_status: Option<String>,
     copy_menu: Option<CopyMenu>,
-    _subscription: Subscription,
+    editor: Entity<Editor>,
+    neovim: bool,
+    reading: bool,
+    editing: Option<PathBuf>,
+    repository: Option<String>,
+    plugins: Vec<Plugin>,
+    plugin_events: plugins::Events,
+    chat: Option<(usize, Entity<Chat>, Subscription)>,
+    palette: Option<(
+        Entity<Palette>,
+        Vec<Command>,
+        Option<FocusHandle>,
+        Subscription,
+    )>,
+    _subscriptions: [Subscription; 2],
 }
 
 impl Viewer {
@@ -66,7 +94,30 @@ impl Viewer {
                 this.filter(cx);
             }
         });
+        let editor = cx.new(Editor::new);
+        let editor_exit = cx.subscribe(&editor, |this, _, _: &EditorEvent, cx| {
+            this.reading = true;
+            this.sync_editor(cx);
+        });
+        let (plugin_events, mut received) = mpsc::unbounded();
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some((index, event)) = received.next().await {
+                let delivered = this.update_in(cx, |this, window, cx| {
+                    this.plugin_event(index, event, window, cx)
+                });
+                if delivered.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        let viewer = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            let _ = viewer.update(cx, |this, cx| this.confirm_quit(window, cx));
+            false
+        });
         let mut this = Self {
+            plugins: plugins::load(&paths.home),
             paths,
             catalog: Arc::default(),
             visible: vec![],
@@ -87,7 +138,15 @@ impl Viewer {
             linked_pages: Vec::new(),
             link_status: None,
             copy_menu: None,
-            _subscription: subscription,
+            editor,
+            neovim: Editor::available(),
+            reading: false,
+            editing: None,
+            repository: None,
+            plugin_events,
+            chat: None,
+            palette: None,
+            _subscriptions: [subscription, editor_exit],
         };
         this.reload(cx);
         this.query.update(cx, |input, cx| input.focus(window, cx));
@@ -161,6 +220,7 @@ impl Viewer {
         if scroll && row < self.visible.len() {
             self.list.scroll_to_item(row, ScrollStrategy::Center);
         }
+        self.sync_editor(cx);
         cx.notify();
     }
 
@@ -325,6 +385,7 @@ impl Viewer {
                             this.link_status = None;
                             this.show_issues = !this.show_issues;
                             this.page.set_offset(point(px(0.), px(0.)));
+                            this.sync_editor(cx);
                             cx.notify();
                         }))
                         .child(if self.show_issues {
@@ -362,6 +423,7 @@ impl Viewer {
             self.over_link = false;
             self.page.set_offset(offset);
         }
+        self.sync_editor(cx);
         cx.notify();
     }
 
@@ -414,6 +476,7 @@ impl Viewer {
                         }
                         this.link_status = None;
                         this.page.set_offset(point(px(0.), px(0.)));
+                        this.sync_editor(cx);
                     }
                     Err(error) => this.link_status = Some(error),
                 }
@@ -600,9 +663,28 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &Back, _, cx| this.back(cx)))
             .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
+            .on_action(
+                cx.listener(|this, _: &OpenPalette, window, cx| this.toggle_palette(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &Save, _, cx| this.editor.read(cx).save()))
+            .on_action(cx.listener(|this, _: &FocusEditor, window, cx| {
+                if this.editing.is_some() {
+                    this.editor.read(cx).focus.focus(window);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Quit, window, cx| this.confirm_quit(window, cx)))
+            .on_action(cx.listener(|this, _: &Close, window, cx| this.confirm_quit(window, cx)))
             .child(self.index(cx))
-            .child(self.reader(cx))
+            .child(if self.editing.is_some() {
+                self.editing_area(cx)
+            } else {
+                self.reader(cx)
+            })
+            .when_some(self.chat.as_ref(), |d, (_, chat, _)| d.child(chat.clone()))
             .when_some(self.copy_menu.as_ref(), |d, menu| d.child(menu.overlay()))
+            .when_some(self.palette.as_ref(), |d, (palette, ..)| {
+                d.child(palette.clone())
+            })
     }
 }
 
@@ -610,17 +692,21 @@ pub fn run() {
     let locations = Locations::local();
     Application::new().run(move |cx: &mut App| {
         gpui_component::init(cx);
+        editor::init(cx);
         Theme::change(ThemeMode::Light, None, cx);
         cx.bind_keys([
             KeyBinding::new("cmd-c", CopyPassage, Some("Document")),
             KeyBinding::new("cmd-a", SelectDocument, Some("Document")),
             KeyBinding::new("cmd-f", Find, Some("Memento")),
             KeyBinding::new("cmd-r", Refresh, Some("Memento")),
-            KeyBinding::new("cmd-left", Back, Some("Memento && !Input")),
+            KeyBinding::new("cmd-left", Back, Some("Memento && !Input && !Editor")),
+            KeyBinding::new("cmd-k", OpenPalette, Some("Memento")),
+            KeyBinding::new("cmd-s", Save, Some("Memento")),
+            KeyBinding::new("enter", FocusEditor, Some("Memento && !Input && !Editor")),
             KeyBinding::new("cmd-]", Next, Some("Memento")),
             KeyBinding::new("cmd-[", Previous, Some("Memento")),
-            KeyBinding::new("down", Next, Some("Memento && !Input")),
-            KeyBinding::new("up", Previous, Some("Memento && !Input")),
+            KeyBinding::new("down", Next, Some("Memento && !Input && !Editor")),
+            KeyBinding::new("up", Previous, Some("Memento && !Input && !Editor")),
             KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new("cmd-w", Close, None),
         ]);
@@ -634,6 +720,8 @@ pub fn run() {
             Menu {
                 name: "Collection".into(),
                 items: vec![
+                    MenuItem::action("Command palette", OpenPalette),
+                    MenuItem::action("Save", Save),
                     MenuItem::action("Find", Find),
                     MenuItem::action("Refresh", Refresh),
                     MenuItem::action("Back from linked file", Back),

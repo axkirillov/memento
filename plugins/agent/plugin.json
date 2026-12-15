@@ -1,0 +1,9 @@
+{
+  "name": "Agent",
+  "command": "./memento-agent",
+  "args": ["serve"],
+  "commands": [
+    { "id": "open-chat", "title": "Open in chat", "when": "file" },
+    { "id": "commit", "title": "Commit", "when": "git" }
+  ]
+}

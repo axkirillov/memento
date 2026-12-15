@@ -1,10 +1,10 @@
 # Memento
 
-Memento is a macOS app for finding what your coding agents remember and which instructions they use. Pick an entry to read its original text and source path. Search matches every word you enter against titles, content and paths; the newest entries appear first. Use the Memories, Instructions and Skills filters to narrow the list.
+Memento is a macOS app for finding what your coding agents remember and which instructions they use. Pick an entry to open its file in Neovim, edit it, and hand your edits to an agent in a side panel. Search matches every word you enter against titles, content and paths; the newest entries appear first. Use the Memories, Instructions and Skills filters to narrow the list.
 
 ## Run
 
-With Rust stable and the Xcode Command Line Tools installed:
+With Rust stable and the Xcode Command Line Tools installed (editing also needs `nvim` on your `PATH`, and the chat needs `claude` or `codex`):
 
 ```sh
 make app
@@ -26,6 +26,53 @@ cargo run --release -- /path/to/project
 
 Memento checks the current directory, any project directories passed on the command line and Git repositories at `~/development/repos/<owner>/<repo>`. It does not recursively crawl your home directory or every file in a repository. `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `PI_CODING_AGENT_DIR` override the default provider paths. Symlinked files and skill directories are supported; paths that resolve to the same file share one entry.
 
+## Editing
+
+Memento runs your own Neovim (`nvim --embed`, with your configuration) and draws it where the text was. Picking a file opens it there. Codex database rows and the issues page stay read-only, and so does everything when `nvim` is not installed.
+
+- Click the text or press **Enter** to type in Neovim. **⌘S** or `:w` saves.
+- **⌘K** opens the command palette: Save, Open in chat, Commit, Read without editing, Find and Refresh. Type to filter, **↑** and **↓** to move, **Enter** to run.
+- **Read without editing** (or `:q`) shows the file in the reader, where links can be clicked. **Edit in Neovim** in the palette goes back.
+- Quitting or closing the window asks before it drops unsaved edits.
+
+## Agent chat
+
+**Open in chat** opens a panel on the right for the file you are editing. Pick Claude Code or Codex at the top. The agent's first message holds the file path, the buffer text and the diff between the buffer and the saved file. Press **Enter** on an empty input to ask the agent to finish the edits you started, or type a note first. **Stop** interrupts a turn; the conversation continues with the next message.
+
+The agent changes the Neovim buffer only, through buffer tools. It cannot write files: Claude Code runs with `Read`, `Grep` and `Glob` only, and Codex runs in its read-only sandbox. You see the edits in Neovim, undo them with `u`, and save when you are satisfied. There is one chat per file, and it ends when you open another file.
+
+**Commit** appears for a file inside a Git repository. Save the file first. The agent picked in the panel writes the message from the file's diff, and Memento commits that file alone on the current branch. It does not push.
+
+## Plugins
+
+The chat and Commit come from the bundled `agent` plugin (`plugins/agent`). Memento loads plugins from `~/.config/memento/plugins/<name>/` and from `Contents/Resources/plugins/<name>/` inside the app; the first one with a given name wins. A plugin is a directory with a `plugin.json`:
+
+```json
+{
+  "name": "Agent",
+  "command": "./memento-agent",
+  "args": ["serve"],
+  "commands": [
+    { "id": "open-chat", "title": "Open in chat", "when": "file" },
+    { "id": "commit", "title": "Commit", "when": "git" }
+  ]
+}
+```
+
+`when` is `file` (a file is open in Neovim), `git` (that file is in a Git repository) or absent (always). The commands appear in the palette. Memento starts the program when a command first runs and exchanges one JSON object per line over its standard input and output.
+
+Memento sends:
+
+- `{"type":"command","id":…,"file":{"path":…,"repo":…,"nvim":…}}`: a palette command ran. `nvim` is the socket of the running Neovim, and `repo` is the repository root or `null`.
+- `{"type":"chat","text":…}`, `{"type":"agent","id":…}`, `{"type":"stop"}`: the user sent a message, picked an agent or pressed Stop in the panel.
+- `{"type":"file-closed"}`: the chat's file is no longer open.
+
+The plugin sends:
+
+- `{"type":"chat-open","title":…,"agents":[{"id":…,"title":…}],"agent":…}` to open the panel, and `{"type":"chat-closed"}` to close it.
+- `{"type":"chat-message","role":"user|assistant|tool|error","text":…}` and `{"type":"chat-busy","busy":true|false}`.
+- `{"type":"notice","text":…}` for a status line under the document.
+
 ## Reading
 
 - **⌘F** focuses search. **⌘]** and **⌘[** move through results, including while searching. After clicking a row, **↓** and **↑** also move the selection.
@@ -36,4 +83,4 @@ Memento checks the current directory, any project directories passed on the comm
 - Click a source path above the text to open the file in Memento. For a Codex database row, clicking the database path searches its memories instead of opening the binary file. HTTP and HTTPS links open in your default browser only when clicked. Other URL schemes are not launched.
 - Drag across text and press **⌘C** to copy just that passage. Double-click selects a word; triple-click selects a line. With the document focused, **⌘A** selects its full text. Dragging across a link selects it instead of opening it. Markdown stays visible as source. Memento never executes a linked file or fetches embedded images.
 
-The index stays in memory. Linked files must be regular UTF-8 text files of at most 4 MiB. Memento does not send documents anywhere, import chat transcripts, or write to the source files or database tables. Missing optional sources are normal. Unreadable sources and Markdown files over 4 MiB appear under **View source issues**; other entries remain available.
+The index stays in memory. Linked files must be regular UTF-8 text files of at most 4 MiB. Memento does not import chat transcripts or write to the database tables. It writes a source file only when you save it, and a document leaves the app only when you open it in the chat. Missing optional sources are normal. Unreadable sources and Markdown files over 4 MiB appear under **View source issues**; other entries remain available.

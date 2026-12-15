@@ -1,6 +1,9 @@
+[workspace]
+members = ["crates/nvim-rpc", "plugins/agent"]
+
 [package]
 name = "memento"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2024"
 publish = false
 
@@ -13,6 +16,10 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 percent-encoding = "2"
 url = "2"
 unicode-segmentation = "1"
+nvim-rpc = { path = "crates/nvim-rpc" }
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [dev-dependencies]
 tempfile = "3"
