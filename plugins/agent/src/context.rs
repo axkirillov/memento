@@ -70,8 +70,9 @@ pub fn instructions(file: &FileContext) -> String {
          side panel. Your replies appear in that panel as plain text, so answer there directly and \
          keep it short. The buffer is the source of truth and can hold edits that are not saved. \
          Change the file only with the buffer tools read_buffer, edit_buffer and write_buffer of \
-         the memento MCP server. Never write the file on disk and never commit: the user saves and \
-         commits separately. The user can edit the buffer between your turns, so call read_buffer \
+         the memento MCP server. Never write the file on disk yourself. When the user asks you to \
+         commit, call the commit tool of the memento MCP server with a commit message: it saves the \
+         buffer and commits this file. Do not commit unless the user asks. The user can edit the buffer between your turns, so call read_buffer \
          before you edit. You may read other files for context.",
         file.path
     )

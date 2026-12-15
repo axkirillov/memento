@@ -12,6 +12,11 @@ end
 return vim.NIL
 "#;
 
+const SAVE: &str = r#"
+local buffer = ...
+vim.api.nvim_buf_call(buffer, function() vim.cmd('silent write') end)
+"#;
+
 pub struct Buffer {
     pub handle: i64,
     pub lines: Vec<String>,
@@ -44,6 +49,12 @@ impl Buffer {
         let mut text = self.lines.join("\n");
         text.push('\n');
         text
+    }
+
+    pub fn save(&self, client: &Client) -> Result<(), String> {
+        client
+            .exec_lua(SAVE, vec![self.handle.into()])
+            .map(|_| ())
     }
 
     pub fn replace_text(&self, client: &Client, text: &str) -> Result<(), String> {

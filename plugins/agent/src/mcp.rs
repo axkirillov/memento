@@ -1,3 +1,4 @@
+use crate::commit;
 use nvim_rpc::{Buffer, Client};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -29,6 +30,15 @@ fn tools() -> Value {
                 "type": "object",
                 "properties": { "text": { "type": "string" } },
                 "required": ["text"]
+            }
+        },
+        {
+            "name": "commit",
+            "description": "Save the buffer to disk and commit the file to Git with the given message. Only this file is committed. Use it when the user asks you to commit.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "message": { "type": "string" } },
+                "required": ["message"]
             }
         }
     ])
@@ -65,6 +75,11 @@ fn call(socket: &str, path: &str, name: &str, arguments: &Value) -> Result<Strin
         "write_buffer" => {
             buffer.replace_text(&client, text("text")?)?;
             Ok("The buffer is replaced. It is not saved.".into())
+        }
+        "commit" => {
+            let message = text("message")?;
+            buffer.save(&client)?;
+            commit::commit_with_message(path, message)
         }
         other => Err(format!("Unknown tool {other}")),
     }

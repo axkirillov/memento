@@ -65,8 +65,34 @@ pub fn commit(file: &FileContext, agent: Agent, notice: impl Fn(&str)) -> Result
          subjects.\n\nEarlier subjects:\n{earlier}\nChange:\n{diff}"
     );
     let message = tidy(&agent.ask_once(repository, &question)?);
-    git(repository, &["add", "--", &path])?;
-    git(repository, &["commit", "-m", &message, "--", &path])?;
+    record(repository, &path, &message)
+}
+
+fn record(repository: &Path, path: &str, message: &str) -> Result<String, String> {
+    git(repository, &["add", "--", path])?;
+    git(repository, &["commit", "-m", message, "--", path])?;
     let commit = git(repository, &["log", "-1", "--format=%h %s"])?;
     Ok(format!("Committed {}", commit.trim()))
+}
+
+pub fn commit_with_message(path: &str, message: &str) -> Result<String, String> {
+    let message = message.trim();
+    if message.is_empty() {
+        return Err("The commit message is empty.".into());
+    }
+    let path = Path::new(path)
+        .canonicalize()
+        .map_err(|error| format!("Could not find {path}: {error}"))?;
+    let directory = path.parent().ok_or("The file has no directory")?;
+    let repository = git(directory, &["rev-parse", "--show-toplevel"])
+        .map_err(|_| "The file is not in a Git repository.".to_owned())?;
+    let repository = Path::new(repository.trim());
+    let path = path.to_string_lossy();
+    if git(repository, &["status", "--porcelain", "--", &path])?
+        .trim()
+        .is_empty()
+    {
+        return Err("The file has no changes to commit.".into());
+    }
+    record(repository, &path, message)
 }

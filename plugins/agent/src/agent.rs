@@ -85,7 +85,7 @@ impl Agent {
                     .args(["--mcp-config", &servers.to_string(), "--strict-mcp-config"])
                     .args([
                         "--allowedTools",
-                        "Read,Grep,Glob,mcp__memento__read_buffer,mcp__memento__edit_buffer,mcp__memento__write_buffer",
+                        "Read,Grep,Glob,mcp__memento__read_buffer,mcp__memento__edit_buffer,mcp__memento__write_buffer,mcp__memento__commit",
                     ])
                     .args(["--permission-mode", "dontAsk"])
                     .args(["--append-system-prompt", &context::instructions(file)]);
