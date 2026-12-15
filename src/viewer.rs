@@ -47,6 +47,13 @@ const QUIET: u32 = 0x53657a;
 const SELECTION: u32 = 0xd6e4fa;
 const FOCUS: u32 = 0x285592;
 
+struct OpenedPalette {
+    palette: Entity<Palette>,
+    commands: Vec<Command>,
+    focused_before: Option<FocusHandle>,
+    _subscription: Subscription,
+}
+
 struct Viewer {
     paths: Locations,
     catalog: Arc<Catalog>,
@@ -76,12 +83,7 @@ struct Viewer {
     plugins: Vec<Plugin>,
     plugin_events: plugins::Events,
     chat: Option<(usize, Entity<Chat>, Subscription)>,
-    palette: Option<(
-        Entity<Palette>,
-        Vec<Command>,
-        Option<FocusHandle>,
-        Subscription,
-    )>,
+    palette: Option<OpenedPalette>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -682,8 +684,8 @@ impl Render for Viewer {
             })
             .when_some(self.chat.as_ref(), |d, (_, chat, _)| d.child(chat.clone()))
             .when_some(self.copy_menu.as_ref(), |d, menu| d.child(menu.overlay()))
-            .when_some(self.palette.as_ref(), |d, (palette, ..)| {
-                d.child(palette.clone())
+            .when_some(self.palette.as_ref(), |d, opened| {
+                d.child(opened.palette.clone())
             })
     }
 }

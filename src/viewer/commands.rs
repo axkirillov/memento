@@ -160,20 +160,28 @@ impl Viewer {
                     .palette
                     .as_mut()
                     .zip(chosen)
-                    .map(|((_, commands, ..), index)| commands.swap_remove(index));
+                    .map(|(opened, index)| opened.commands.swap_remove(index));
                 this.close_palette(window, cx);
                 if let Some(command) = command {
                     this.run(command, window, cx);
                 }
             },
         );
-        self.palette = Some((palette, commands, focused, subscription));
+        self.palette = Some(OpenedPalette {
+            palette,
+            commands,
+            focused_before: focused,
+            _subscription: subscription,
+        });
         cx.notify();
     }
 
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((.., focused, _)) = self.palette.take() {
-            focused.unwrap_or_else(|| self.focus.clone()).focus(window);
+        if let Some(opened) = self.palette.take() {
+            opened
+                .focused_before
+                .unwrap_or_else(|| self.focus.clone())
+                .focus(window);
         }
         cx.notify();
     }
