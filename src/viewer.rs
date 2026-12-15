@@ -1,5 +1,6 @@
 use crate::catalog::{self, Catalog, Entry, Kind, Locations};
 use crate::chat::{Chat, ChatEvent};
+use crate::commit;
 use crate::editor::{self, Editor, EditorEvent, Status};
 use crate::links::{self, Target};
 use crate::palette::{self, Palette, PaletteEvent};

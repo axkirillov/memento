@@ -34,22 +34,23 @@ The document you read is also the editor. Memento keeps the text in a hidden Neo
 - The line above the title shows the mode when it is not Normal, and **Unsaved** when the buffer has edits. `:` commands, searches and Neovim's messages appear in a bar under the document.
 - **⌘S** or `:w` saves. **⌘Z** and **⇧⌘Z** undo and redo, **⌘V** pastes, **⌘A** selects everything and **⌘C** copies the visual selection. Yanks and deletes also go to the system clipboard.
 - Click to place the cursor and drag to select. Double-click selects a word; triple-click selects a line. Clicking a link still follows it.
-- **⌘K** opens the command palette: Save, Open in chat, Commit, Find and Refresh. Type to filter, **↑** and **↓** to move, **Enter** to run.
+- **⌘K** opens the command palette: Save, Commit, Open in chat, Commit with a generated message, Find and Refresh. Type to filter, **↑** and **↓** to move, **Enter** to run.
+- **Commit** appears for a file inside a Git repository and needs no plugin. Save the file first, then type the message and press **Enter**. Memento commits that file alone on the current branch and does not push.
 - Quitting or closing the window asks before it drops unsaved edits. `:q` restarts the hidden Neovim.
 
 Two limits: search does not highlight its matches (the cursor jumps to them), and commands that depend on the window's size or wrapping (`H`, `L`, `zz`, `Ctrl-E`, `gj`) act on Neovim's hidden window, not on the text as drawn.
 
 ## Agent chat
 
-**Open in chat** opens a panel on the right for the file you are editing. Pick Claude Code or Codex at the top. The agent's first message holds the file path, the buffer text and the diff between the buffer and the saved file. Press **Enter** on an empty input to ask the agent to finish the edits you started, or type a note first. **Stop** interrupts a turn; the conversation continues with the next message.
+**Open in chat** opens a panel on the right for the file you are editing. Pick Claude Code or Codex at the top. The agent's first message holds the file path, the buffer text and the diff between the buffer and the saved file. The agent starts at once and finishes the edits you started: your unsaved edits, or your saved changes that are not committed yet. Then type a note to steer it, or press **Enter** on an empty input to ask it to finish your edits again. **Stop** interrupts a turn; the conversation continues with the next message.
 
 The agent changes the Neovim buffer only, through buffer tools. It cannot write files: Claude Code runs with `Read`, `Grep` and `Glob` only, and Codex runs in its read-only sandbox. You see the edits in the document, undo them with `u`, and save when you are satisfied. There is one chat per file, and it ends when you open another file.
 
-**Commit** appears for a file inside a Git repository. Save the file first. The agent picked in the panel writes the message from the file's diff, and Memento commits that file alone on the current branch. It does not push.
+**Commit with a generated message** appears for a file inside a Git repository. Save the file first. The agent picked in the panel writes the message from the file's diff, and Memento commits that file alone on the current branch. It does not push.
 
 ## Plugins
 
-The chat and Commit come from the bundled `agent` plugin (`plugins/agent`). Memento loads plugins from `~/.config/memento/plugins/<name>/` and from `Contents/Resources/plugins/<name>/` inside the app; the first one with a given name wins. A plugin is a directory with a `plugin.json`:
+The chat and **Commit with a generated message** come from the bundled `agent` plugin (`plugins/agent`). Memento loads plugins from `~/.config/memento/plugins/<name>/` and from `Contents/Resources/plugins/<name>/` inside the app; the first one with a given name wins. A plugin is a directory with a `plugin.json`:
 
 ```json
 {
@@ -58,7 +59,7 @@ The chat and Commit come from the bundled `agent` plugin (`plugins/agent`). Meme
   "args": ["serve"],
   "commands": [
     { "id": "open-chat", "title": "Open in chat", "when": "file" },
-    { "id": "commit", "title": "Commit", "when": "git" }
+    { "id": "commit", "title": "Commit with a generated message", "when": "git" }
   ]
 }
 ```

@@ -3,6 +3,7 @@ use gpui_component::input::{Escape, Input, InputEvent, InputState, MoveDown, Mov
 
 pub enum PaletteEvent {
     Chosen(usize),
+    Entered(String),
     Dismissed,
 }
 
@@ -17,15 +18,36 @@ pub struct Palette {
     items: Vec<Item>,
     matching: Vec<usize>,
     selected: usize,
+    asks_for_text: bool,
     query: Entity<InputState>,
     _subscription: Subscription,
 }
 
 impl Palette {
     pub fn new(items: Vec<Item>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Run a command"));
-        let subscription = cx.subscribe(&query, |this, _, event, cx| match event {
+        Self::build(items, "Run a command", false, window, cx)
+    }
+
+    pub fn asking(placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::build(vec![], placeholder, true, window, cx)
+    }
+
+    fn build(
+        items: Vec<Item>,
+        placeholder: &'static str,
+        asks_for_text: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let subscription = cx.subscribe(&query, |this, query, event, cx| match event {
             InputEvent::Change => this.filter(cx),
+            InputEvent::PressEnter { .. } if this.asks_for_text => {
+                let text = query.read(cx).value().trim().to_owned();
+                if !text.is_empty() {
+                    cx.emit(PaletteEvent::Entered(text));
+                }
+            }
             InputEvent::PressEnter { .. } => {
                 if let Some(item) = this.matching.get(this.selected) {
                     cx.emit(PaletteEvent::Chosen(*item));
@@ -38,6 +60,7 @@ impl Palette {
             matching: (0..items.len()).collect(),
             items,
             selected: 0,
+            asks_for_text,
             query,
             _subscription: subscription,
         }
@@ -113,7 +136,7 @@ impl Render for Palette {
                     .min_h_0()
                     .overflow_y_scroll()
                     .children(rows)
-                    .when(self.matching.is_empty(), |d| {
+                    .when(self.matching.is_empty() && !self.asks_for_text, |d| {
                         d.child(div().px_3().py_2().child("No matching command"))
                     }),
             );

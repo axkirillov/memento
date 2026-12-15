@@ -2,6 +2,8 @@ use super::*;
 
 pub(super) enum Command {
     Save,
+    Commit,
+    CommitWith(String),
     Find,
     Refresh,
     Plugin(usize, String),
@@ -99,6 +101,9 @@ impl Viewer {
         if self.editing.is_some() {
             add(Command::Save, "Save", "⌘S");
         }
+        if self.repository.is_some() {
+            add(Command::Commit, "Commit", "");
+        }
         for (index, plugin) in self.plugins.iter().enumerate() {
             for command in &plugin.commands {
                 let fits = match command.when {
@@ -117,21 +122,39 @@ impl Viewer {
         }
         add(Command::Find, "Find", "⌘F");
         add(Command::Refresh, "Refresh", "⌘R");
-        let focused = window.focused(cx);
         let palette = cx.new(|cx| Palette::new(items, window, cx));
+        self.show_palette(palette, commands, window, cx);
+    }
+
+    fn ask_for_commit_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.read(cx).modified() {
+            self.link_status = Some("Save the file before you commit it.".into());
+            return cx.notify();
+        }
+        let palette = cx.new(|cx| Palette::asking("Commit message", window, cx));
+        self.show_palette(palette, vec![], window, cx);
+    }
+
+    fn show_palette(
+        &mut self,
+        palette: Entity<Palette>,
+        commands: Vec<Command>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focused = window.focused(cx);
         let subscription = cx.subscribe_in(
             &palette,
             window,
             |this, _, event: &PaletteEvent, window, cx| {
-                let chosen = match event {
-                    PaletteEvent::Chosen(index) => Some(*index),
+                let command = match event {
+                    PaletteEvent::Chosen(index) => this
+                        .palette
+                        .as_mut()
+                        .map(|opened| opened.commands.swap_remove(*index)),
+                    PaletteEvent::Entered(message) => Some(Command::CommitWith(message.clone())),
                     PaletteEvent::Dismissed => None,
                 };
-                let command = this
-                    .palette
-                    .as_mut()
-                    .zip(chosen)
-                    .map(|(opened, index)| opened.commands.swap_remove(index));
                 this.close_palette(window, cx);
                 if let Some(command) = command {
                     this.run(command, window, cx);
@@ -160,6 +183,8 @@ impl Viewer {
     fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         match command {
             Command::Save => self.editor.read(cx).save(),
+            Command::Commit => self.ask_for_commit_message(window, cx),
+            Command::CommitWith(message) => self.commit(message, cx),
             Command::Find => self.query.update(cx, |query, cx| query.focus(window, cx)),
             Command::Refresh => self.reload(cx),
             Command::Plugin(index, id) => {
@@ -179,6 +204,23 @@ impl Viewer {
                 self.send(index, &request, cx);
             }
         }
+    }
+
+    fn commit(&mut self, message: String, cx: &mut Context<Self>) {
+        let Some((file, repository)) = self.editing.clone().zip(self.repository.clone()) else {
+            return;
+        };
+        let committing = cx
+            .background_executor()
+            .spawn(async move { commit::commit(&file, Path::new(&repository), &message) });
+        cx.spawn(async move |this, cx| {
+            let (Ok(outcome) | Err(outcome)) = committing.await;
+            let _ = this.update(cx, |this, cx| {
+                this.link_status = Some(outcome);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn send(&mut self, index: usize, request: &Request, cx: &mut Context<Self>) {

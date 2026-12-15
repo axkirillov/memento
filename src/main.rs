@@ -1,5 +1,6 @@
 mod catalog;
 mod chat;
+mod commit;
 mod editor;
 mod links;
 mod palette;

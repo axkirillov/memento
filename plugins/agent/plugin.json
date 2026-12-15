@@ -4,6 +4,6 @@
   "args": ["serve"],
   "commands": [
     { "id": "open-chat", "title": "Open in chat", "when": "file" },
-    { "id": "commit", "title": "Commit", "when": "git" }
+    { "id": "commit", "title": "Commit with a generated message", "when": "git" }
   ]
 }
