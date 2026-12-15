@@ -1,3 +1,4 @@
+use crate::commit::git;
 use nvim_rpc::{Buffer, Client};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -50,6 +51,16 @@ impl FileContext {
         let diff = String::from_utf8_lossy(&output.ok()?.stdout).into_owned();
         (!diff.trim().is_empty()).then_some(diff)
     }
+
+    pub fn uncommitted_changes(&self) -> Option<String> {
+        let file = Path::new(&self.path).canonicalize().ok()?;
+        let diff = git(
+            file.parent()?,
+            &["diff", "HEAD", "--", &file.to_string_lossy()],
+        )
+        .ok()?;
+        (!diff.trim().is_empty()).then_some(diff)
+    }
 }
 
 pub fn instructions(file: &FileContext) -> String {
@@ -66,12 +77,18 @@ pub fn instructions(file: &FileContext) -> String {
     )
 }
 
-pub fn opening(file: &FileContext, buffer: &Buffer, edits: Option<&str>) -> String {
-    let edits = match edits {
-        Some(diff) => format!(
+pub fn opening(file: &FileContext, buffer: &Buffer) -> String {
+    let edits = match (file.unsaved_edits(buffer), file.uncommitted_changes()) {
+        (Some(diff), _) => format!(
             "Unsaved edits (diff of the saved file against the buffer):\n<diff>\n{diff}</diff>"
         ),
-        None => "The buffer has no unsaved edits.".into(),
+        (None, Some(diff)) => format!(
+            "The buffer has no unsaved edits. Saved changes that are not committed yet (git diff \
+             HEAD):\n<diff>\n{diff}</diff>"
+        ),
+        (None, None) => "The buffer has no unsaved edits and the file has no uncommitted \
+                         changes."
+            .into(),
     };
     format!(
         "File: {}\n\nBuffer text:\n<buffer>\n{}</buffer>\n\n{edits}",

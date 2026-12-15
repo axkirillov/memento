@@ -5,7 +5,7 @@ use std::process::Command;
 
 const LONGEST_DIFF: usize = 60_000;
 
-fn git(repository: &Path, arguments: &[&str]) -> Result<String, String> {
+pub fn git(repository: &Path, arguments: &[&str]) -> Result<String, String> {
     let output = Command::new("git")
         .arg("-C")
         .arg(repository)

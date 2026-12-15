@@ -99,6 +99,7 @@ impl Server {
             sessions: Default::default(),
             busy: false,
         });
+        self.chat("");
     }
 
     fn set_busy(&mut self, busy: bool) {
@@ -128,8 +129,7 @@ impl Server {
                 Ok(buffer) => buffer,
                 Err(problem) => return say("error", &problem),
             };
-            let edits = chat.file.unsaved_edits(&buffer);
-            let opening = context::opening(&chat.file, &buffer, edits.as_deref());
+            let opening = context::opening(&chat.file, &buffer);
             agent.first_message(&chat.file, &format!("{opening}\n\n{note}"))
         };
         if session.process.is_none() {
