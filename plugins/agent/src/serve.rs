@@ -76,10 +76,9 @@ impl Server {
         if !agents.contains(&self.agent) {
             self.agent = agents[0];
         }
-        let buffer = match file.buffer() {
-            Ok(buffer) => buffer,
-            Err(problem) => return notice(&problem),
-        };
+        if let Err(problem) = file.buffer() {
+            return notice(&problem);
+        }
         let choices: Vec<Value> = agents
             .iter()
             .map(|agent| json!({ "id": agent.id(), "title": agent.title() }))
@@ -90,16 +89,13 @@ impl Server {
             "agents": choices,
             "agent": self.agent.id(),
         }));
-        let edits = file
-            .unsaved_edits(&buffer)
-            .unwrap_or_else(|| "No unsaved edits.".into());
-        say("tool", &format!("{}\n\n{}", file.path, edits.trim_end()));
+        say("tool", &file.path);
         self.chat = Some(Chat {
             file,
             sessions: Default::default(),
             busy: false,
         });
-        self.chat("");
+        self.send(FINISH, false);
     }
 
     fn set_busy(&mut self, busy: bool) {
@@ -110,17 +106,23 @@ impl Server {
     }
 
     fn chat(&mut self, text: &str) {
-        let agent = self.agent;
-        let Some(chat) = &mut self.chat else { return };
-        if chat.busy {
-            return;
-        }
         let note = if text.trim().is_empty() {
             FINISH
         } else {
             text.trim()
         };
-        say("user", note);
+        self.send(note, true);
+    }
+
+    fn send(&mut self, note: &str, shown: bool) {
+        let agent = self.agent;
+        let Some(chat) = &mut self.chat else { return };
+        if chat.busy {
+            return;
+        }
+        if shown {
+            say("user", note);
+        }
         let session = &mut chat.sessions[agent as usize];
         let message = if session.id.is_some() {
             note.to_owned()

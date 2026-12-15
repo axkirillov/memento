@@ -42,7 +42,7 @@ Two limits: search does not highlight its matches (the cursor jumps to them), an
 
 ## Agent chat
 
-**Open in chat** opens a panel on the right for the file you are editing. Pick Claude Code or Codex at the top. The agent's first message holds the file path, the buffer text and the diff between the buffer and the saved file. The agent starts at once and finishes the edits you started: your unsaved edits, or your saved changes that are not committed yet. Then type a note to steer it, or press **Enter** on an empty input to ask it to finish your edits again. **Stop** interrupts a turn; the conversation continues with the next message.
+**Open in chat** opens a panel on the right for the file you are editing. Pick Claude Code or Codex at the top. The panel shows only the file's path. The agent starts at once: it receives the buffer text and the diff between the buffer and the saved file, and it finishes the edits you started: your unsaved edits, or your saved changes that are not committed yet. Then type a note to steer it, or press **Enter** on an empty input to ask it to finish your edits again. **Stop** interrupts a turn; the conversation continues with the next message.
 
 The agent changes the Neovim buffer only, through buffer tools. It cannot write files: Claude Code runs with `Read`, `Grep` and `Glob` only, and Codex runs in its read-only sandbox. You see the edits in the document, undo them with `u`, and save when you are satisfied. When you ask the agent to commit, its commit tool saves the buffer and commits that file alone with the agent's message on the current branch. It does not push. There is one chat per file, and it ends when you open another file.
 
