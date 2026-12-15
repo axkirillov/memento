@@ -94,25 +94,26 @@ impl Document {
 
     pub fn selection(&self, mode: &str, cursor: Position, anchor: Position) -> Vec<Range<usize>> {
         let (start, end) = (cursor.min(anchor), cursor.max(anchor));
-        let ranges = match mode.chars().next() {
-            Some('v' | 's') => vec![self.offset(start)..self.after(self.offset(end))],
+        let mut ranges = Vec::new();
+        match mode.chars().next() {
+            Some('v' | 's') => ranges.push(self.offset(start)..self.after(self.offset(end))),
             Some('V' | 'S') => {
                 let last = self.line_range(end.0).end;
-                vec![self.line_range(start.0).start..(last + 1).min(self.text.len())]
+                ranges.push(self.line_range(start.0).start..(last + 1).min(self.text.len()));
             }
             Some('\u{16}' | '\u{13}') => {
                 let left = cursor.1.min(anchor.1);
                 let right = cursor.1.max(anchor.1);
-                (start.0..=end.0)
-                    .map(|line| self.offset((line, left))..self.after(self.offset((line, right))))
-                    .collect()
+                ranges.extend(
+                    (start.0..=end.0).map(|line| {
+                        self.offset((line, left))..self.after(self.offset((line, right)))
+                    }),
+                );
             }
-            _ => vec![],
-        };
+            _ => {}
+        }
+        ranges.retain(|range| !range.is_empty());
         ranges
-            .into_iter()
-            .filter(|range| !range.is_empty())
-            .collect()
     }
 
     pub fn excerpt(&self, ranges: &[Range<usize>]) -> Option<String> {

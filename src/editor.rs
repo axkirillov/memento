@@ -309,9 +309,10 @@ impl Editor {
                     batch.push(next);
                 }
                 let Ok(()) = this.update(cx, |this, cx| {
-                    let text_changed = batch.iter().fold(false, |changed, notification| {
-                        this.apply(notification) || changed
-                    });
+                    let mut text_changed = false;
+                    for notification in &batch {
+                        text_changed |= this.apply(notification);
+                    }
                     if text_changed {
                         this.document.join();
                     }
