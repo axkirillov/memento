@@ -1,6 +1,15 @@
 use gpui::{prelude::*, *};
 use gpui_component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 
+actions!(palette, [SelectNext, SelectPrevious]);
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-n", SelectNext, Some("Palette")),
+        KeyBinding::new("ctrl-p", SelectPrevious, Some("Palette")),
+    ]);
+}
+
 pub enum PaletteEvent {
     Chosen(usize),
     Entered(String),
@@ -148,6 +157,9 @@ impl Render for Palette {
                 .justify_center()
                 .items_start()
                 .occlude()
+                .key_context("Palette")
+                .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, cx)))
+                .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(-1, cx)))
                 .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
                     this.step(1, cx);
                     cx.stop_propagation();

@@ -730,6 +730,7 @@ pub fn run() {
         gpui_component::init(cx);
         editor::init(cx);
         Theme::change(ThemeMode::Light, None, cx);
+        palette::bind_keys(cx);
         cx.bind_keys([
             KeyBinding::new("cmd-c", CopyPassage, Some("Document")),
             KeyBinding::new("cmd-a", SelectDocument, Some("Document")),
