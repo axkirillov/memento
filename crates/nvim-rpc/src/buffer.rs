@@ -52,9 +52,7 @@ impl Buffer {
     }
 
     pub fn save(&self, client: &Client) -> Result<(), String> {
-        client
-            .exec_lua(SAVE, vec![self.handle.into()])
-            .map(|_| ())
+        client.exec_lua(SAVE, vec![self.handle.into()]).map(|_| ())
     }
 
     pub fn replace_text(&self, client: &Client, text: &str) -> Result<(), String> {
