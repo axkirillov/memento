@@ -95,7 +95,7 @@ impl Server {
             sessions: Default::default(),
             busy: false,
         });
-        self.send(FINISH, false);
+        self.send(None);
     }
 
     fn set_busy(&mut self, busy: bool) {
@@ -111,28 +111,32 @@ impl Server {
         } else {
             text.trim()
         };
-        self.send(note, true);
+        self.send(Some(note));
     }
 
-    fn send(&mut self, note: &str, shown: bool) {
+    fn send(&mut self, note: Option<&str>) {
         let agent = self.agent;
         let Some(chat) = &mut self.chat else { return };
         if chat.busy {
             return;
         }
-        if shown {
+        if let Some(note) = note {
             say("user", note);
         }
         let session = &mut chat.sessions[agent as usize];
         let message = if session.id.is_some() {
-            note.to_owned()
+            note.unwrap_or(FINISH).to_owned()
         } else {
             let buffer = match chat.file.buffer() {
                 Ok(buffer) => buffer,
                 Err(problem) => return say("error", &problem),
             };
             let opening = context::opening(&chat.file, &buffer);
-            agent.first_message(&chat.file, &format!("{opening}\n\n{note}"))
+            let message = match note {
+                Some(note) => format!("{opening}\n\n{note}"),
+                None => opening,
+            };
+            agent.first_message(&chat.file, &message)
         };
         if session.process.is_none() {
             self.started += 1;
