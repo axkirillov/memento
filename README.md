@@ -1,6 +1,6 @@
 # Memento
 
-Memento is a macOS app for finding what your coding agents remember and which instructions they use. Pick an entry to open its file in Neovim, edit it, and hand your edits to an agent in a side panel. Search matches every word you enter against titles, content and paths; the newest entries appear first. Use the Memories, Instructions and Skills filters to narrow the list.
+Memento is a macOS app for finding what your coding agents remember and which instructions they use. Pick an entry to read it, edit it in place with Vim keys, and hand your edits to an agent in a side panel. Search matches every word you enter against titles, content and paths; the newest entries appear first. Use the Memories, Instructions and Skills filters to narrow the list.
 
 ## Run
 
@@ -28,18 +28,22 @@ Memento checks the current directory, any project directories passed on the comm
 
 ## Editing
 
-Memento runs your own Neovim (`nvim --embed`, with your configuration) and draws it where the text was. Picking a file opens it there. Codex database rows and the issues page stay read-only, and so does everything when `nvim` is not installed.
+The document you read is also the editor. Memento keeps the text in a hidden Neovim (`nvim --embed --clean`, so without your configuration) and draws it as it draws every document. Vim's modes, motions, operators, registers, undo and `:` commands all work. Codex database rows and the issues page stay read-only, and so does everything when `nvim` is not installed.
 
-- Click the text or press **Enter** to type in Neovim. **⌘S** or `:w` saves.
-- **⌘K** opens the command palette: Save, Open in chat, Commit, Read without editing, Find and Refresh. Type to filter, **↑** and **↓** to move, **Enter** to run.
-- **Read without editing** (or `:q`) shows the file in the reader, where links can be clicked. **Edit in Neovim** in the palette goes back.
-- Quitting or closing the window asks before it drops unsaved edits.
+- After you click a row in the list, keys go to the document at once; **↑** and **↓** still move through the list. Click the text or press **Enter** to give the document every key.
+- The line above the title shows the mode when it is not Normal, and **Unsaved** when the buffer has edits. `:` commands, searches and Neovim's messages appear in a bar under the document.
+- **⌘S** or `:w` saves. **⌘Z** and **⇧⌘Z** undo and redo, **⌘V** pastes, **⌘A** selects everything and **⌘C** copies the visual selection. Yanks and deletes also go to the system clipboard.
+- Click to place the cursor and drag to select. Double-click selects a word; triple-click selects a line. Clicking a link still follows it.
+- **⌘K** opens the command palette: Save, Open in chat, Commit, Find and Refresh. Type to filter, **↑** and **↓** to move, **Enter** to run.
+- Quitting or closing the window asks before it drops unsaved edits. `:q` restarts the hidden Neovim.
+
+Two limits: search does not highlight its matches (the cursor jumps to them), and commands that depend on the window's size or wrapping (`H`, `L`, `zz`, `Ctrl-E`, `gj`) act on Neovim's hidden window, not on the text as drawn.
 
 ## Agent chat
 
 **Open in chat** opens a panel on the right for the file you are editing. Pick Claude Code or Codex at the top. The agent's first message holds the file path, the buffer text and the diff between the buffer and the saved file. Press **Enter** on an empty input to ask the agent to finish the edits you started, or type a note first. **Stop** interrupts a turn; the conversation continues with the next message.
 
-The agent changes the Neovim buffer only, through buffer tools. It cannot write files: Claude Code runs with `Read`, `Grep` and `Glob` only, and Codex runs in its read-only sandbox. You see the edits in Neovim, undo them with `u`, and save when you are satisfied. There is one chat per file, and it ends when you open another file.
+The agent changes the Neovim buffer only, through buffer tools. It cannot write files: Claude Code runs with `Read`, `Grep` and `Glob` only, and Codex runs in its read-only sandbox. You see the edits in the document, undo them with `u`, and save when you are satisfied. There is one chat per file, and it ends when you open another file.
 
 **Commit** appears for a file inside a Git repository. Save the file first. The agent picked in the panel writes the message from the file's diff, and Memento commits that file alone on the current branch. It does not push.
 
@@ -59,7 +63,7 @@ The chat and Commit come from the bundled `agent` plugin (`plugins/agent`). Meme
 }
 ```
 
-`when` is `file` (a file is open in Neovim), `git` (that file is in a Git repository) or absent (always). The commands appear in the palette. Memento starts the program when a command first runs and exchanges one JSON object per line over its standard input and output.
+`when` is `file` (a file is open for editing), `git` (that file is in a Git repository) or absent (always). The commands appear in the palette. Memento starts the program when a command first runs and exchanges one JSON object per line over its standard input and output.
 
 Memento sends:
 
@@ -81,6 +85,6 @@ The plugin sends:
 - Right-click a result in the left list, a source path above the text, or a file link in the document and choose **Copy file path**. This copies the absolute path without opening the file. If a result has several source paths, choose the one to copy. On a web link, choose **Copy link address** instead.
 - To remove an indexed file, right-click its result or source path and choose **Move to Trash…**. If several paths are listed, choose one. Confirm the full path; Memento moves that item to the macOS Trash and refreshes the list. You can restore it from Finder. For a skill, only `SKILL.md` is moved, not its folder. Database rows and document links have no Trash action.
 - Click a source path above the text to open the file in Memento. For a Codex database row, clicking the database path searches its memories instead of opening the binary file. HTTP and HTTPS links open in your default browser only when clicked. Other URL schemes are not launched.
-- Drag across text and press **⌘C** to copy just that passage. Double-click selects a word; triple-click selects a line. With the document focused, **⌘A** selects its full text. Dragging across a link selects it instead of opening it. Markdown stays visible as source. Memento never executes a linked file or fetches embedded images.
+- In a read-only document, drag across text and press **⌘C** to copy just that passage. Double-click selects a word; triple-click selects a line. With the document focused, **⌘A** selects its full text. Dragging across a link selects it instead of opening it. Markdown stays visible as source. Memento never executes a linked file or fetches embedded images.
 
 The index stays in memory. Linked files must be regular UTF-8 text files of at most 4 MiB. Memento does not import chat transcripts or write to the database tables. It writes a source file only when you save it, and a document leaves the app only when you open it in the chat. Missing optional sources are normal. Unreadable sources and Markdown files over 4 MiB appear under **View source issues**; other entries remain available.

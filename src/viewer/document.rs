@@ -9,13 +9,7 @@ fn hit(layout: &TextLayout, point: Point<Pixels>, body: &str) -> (usize, bool) {
 }
 
 fn link_at(links: &[links::Link], (at, inside): (usize, bool)) -> Option<&str> {
-    if !inside {
-        return None;
-    }
-    links
-        .iter()
-        .find(|link| link.span.contains(&at))
-        .map(|link| link.target.as_str())
+    links::at(links, at, inside)
 }
 
 impl Viewer {
@@ -112,22 +106,5 @@ impl Viewer {
                 }),
             )
             .child(text)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::link_at;
-    use crate::links;
-
-    #[test]
-    fn context_target_is_the_link_under_the_pointer() {
-        let text = "[one](./a.md) [two](https://example.org)";
-        let links = links::in_text(text);
-        let at = text.find("two").unwrap();
-        assert_eq!(link_at(&links, (0, true)), Some("./a.md"));
-        assert_eq!(link_at(&links, (at, true)), Some("https://example.org"));
-        assert_eq!(link_at(&links, (at, false)), None);
-        assert_eq!(link_at(&links, (text.find(' ').unwrap(), true)), None);
     }
 }

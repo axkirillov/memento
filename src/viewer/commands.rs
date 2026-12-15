@@ -2,8 +2,6 @@ use super::*;
 
 pub(super) enum Command {
     Save,
-    Read,
-    Edit,
     Find,
     Refresh,
     Plugin(usize, String),
@@ -31,16 +29,17 @@ impl Viewer {
     }
 
     pub(super) fn sync_editor(&mut self, cx: &mut Context<Self>) {
-        let path = self.file().filter(|_| self.neovim && !self.reading);
+        let path = self.file().filter(|_| self.neovim);
         if path == self.editing {
             return;
         }
         self.close_chat(cx);
         self.editing = None;
         self.repository = None;
-        if let Some(path) = path {
+        let body = self.current().map(|entry| entry.body.clone());
+        if let Some((path, body)) = path.zip(body) {
             let failure = self.editor.update(cx, |editor, cx| {
-                editor.open(&path, cx);
+                editor.open(&path, &body, cx);
                 editor.error.clone()
             });
             if let Some(failure) = failure {
@@ -54,57 +53,34 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(super) fn editing_area(&self, cx: &Context<Self>) -> Div {
-        let entry = self.current();
-        div()
-            .min_w_0()
-            .flex_1()
-            .h_full()
+    pub(super) fn editor_exited(&mut self, early: bool, cx: &mut Context<Self>) {
+        self.editing = None;
+        if early {
+            self.neovim = false;
+            self.link_status = Some("Neovim keeps exiting, so files are read-only.".into());
+        }
+        self.sync_editor(cx);
+    }
+
+    pub(super) fn editor_status(&self, cx: &Context<Self>) -> Option<Div> {
+        let status = self
+            .editing
+            .as_ref()
+            .and_then(|_| self.editor.read(cx).status())?;
+        let bar = div()
             .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .px_4()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(rgb(0xd8dfe8))
-                    .when(!self.linked_pages.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .id("back")
-                                .flex_none()
-                                .cursor_pointer()
-                                .text_color(rgb(FOCUS))
-                                .hover(|d| d.underline())
-                                .on_click(cx.listener(|this, _, _, cx| this.back(cx)))
-                                .child("‹ Back"),
-                        )
-                    })
-                    .when_some(entry, |d, entry| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(entry.title.clone()),
-                        )
-                        .child(
-                            div().min_w_0().flex().flex_col().children(
-                                entry
-                                    .sources
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, source)| self.source_row(i, source, cx)),
-                            ),
-                        )
-                    }),
-            )
-            .child(div().min_h_0().flex_1().child(self.editor.clone()))
-            .when_some(self.link_status.clone(), |d, message| {
-                d.child(div().px_4().py_2().bg(rgb(INDEX)).text_sm().child(message))
-            })
+            .px_4()
+            .py_2()
+            .bg(rgb(INDEX))
+            .text_sm()
+            .font_family("Menlo");
+        Some(match status {
+            Status::CommandLine { before, after } => bar
+                .child(before)
+                .child(div().w(px(2.)).flex_none().bg(rgb(FOCUS)))
+                .child(after),
+            Status::Message(text) => bar.child(text),
+        })
     }
 
     pub(super) fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -138,11 +114,6 @@ impl Viewer {
                     );
                 }
             }
-        }
-        if self.editing.is_some() {
-            add(Command::Read, "Read without editing", "");
-        } else if self.reading && self.file().is_some() {
-            add(Command::Edit, "Edit in Neovim", "");
         }
         add(Command::Find, "Find", "⌘F");
         add(Command::Refresh, "Refresh", "⌘R");
@@ -189,18 +160,6 @@ impl Viewer {
     fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         match command {
             Command::Save => self.editor.read(cx).save(),
-            Command::Read => {
-                self.reading = true;
-                self.sync_editor(cx);
-            }
-            Command::Edit => {
-                self.reading = false;
-                self.neovim = Editor::available();
-                self.sync_editor(cx);
-                if self.editing.is_some() {
-                    self.editor.read(cx).focus.focus(window);
-                }
-            }
             Command::Find => self.query.update(cx, |query, cx| query.focus(window, cx)),
             Command::Refresh => self.reload(cx),
             Command::Plugin(index, id) => {

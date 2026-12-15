@@ -12,6 +12,16 @@ pub struct Link {
     pub target: String,
 }
 
+pub fn at(links: &[Link], index: usize, inside: bool) -> Option<&str> {
+    if !inside {
+        return None;
+    }
+    links
+        .iter()
+        .find(|link| link.span.contains(&index))
+        .map(|link| link.target.as_str())
+}
+
 pub fn in_text(text: &str) -> Vec<Link> {
     let Ok(root) = markdown::to_mdast(text, &ParseOptions::gfm()) else {
         return vec![];
@@ -130,6 +140,17 @@ pub fn resolve(target: &str, source: Option<&Path>, home: &Path) -> Result<Targe
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_link_under_the_pointer() {
+        let text = "[one](./a.md) [two](https://example.org)";
+        let links = in_text(text);
+        let two = text.find("two").unwrap();
+        assert_eq!(at(&links, 0, true), Some("./a.md"));
+        assert_eq!(at(&links, two, true), Some("https://example.org"));
+        assert_eq!(at(&links, two, false), None);
+        assert_eq!(at(&links, text.find(' ').unwrap(), true), None);
+    }
 
     #[test]
     fn ranges_address_visible_source_bytes() {

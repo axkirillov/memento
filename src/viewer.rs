@@ -1,6 +1,6 @@
 use crate::catalog::{self, Catalog, Entry, Kind, Locations};
 use crate::chat::{Chat, ChatEvent};
-use crate::editor::{self, Editor, EditorEvent};
+use crate::editor::{self, Editor, EditorEvent, Status};
 use crate::links::{self, Target};
 use crate::palette::{self, Palette, PaletteEvent};
 use crate::plugins::{self, Event, FileContext, Plugin, Request, When};
@@ -77,14 +77,13 @@ struct Viewer {
     copy_menu: Option<CopyMenu>,
     editor: Entity<Editor>,
     neovim: bool,
-    reading: bool,
     editing: Option<PathBuf>,
     repository: Option<String>,
     plugins: Vec<Plugin>,
     plugin_events: plugins::Events,
     chat: Option<(usize, Entity<Chat>, Subscription)>,
     palette: Option<OpenedPalette>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl Viewer {
@@ -96,11 +95,20 @@ impl Viewer {
                 this.filter(cx);
             }
         });
-        let editor = cx.new(Editor::new);
-        let editor_exit = cx.subscribe(&editor, |this, _, _: &EditorEvent, cx| {
-            this.reading = true;
-            this.sync_editor(cx);
-        });
+        let page = ScrollHandle::new();
+        let editor = cx.new(|cx| Editor::new(page.clone(), cx));
+        let editor_events = cx.subscribe_in(
+            &editor,
+            window,
+            |this, _, event: &EditorEvent, window, cx| match event {
+                EditorEvent::Exited { early } => this.editor_exited(*early, cx),
+                EditorEvent::Follow(target) => this.follow(target, cx),
+                EditorEvent::LinkMenu(target, position) => {
+                    this.show_link_menu(target, *position, window, cx)
+                }
+            },
+        );
+        let editor_changes = cx.observe(&editor, |_, _, cx| cx.notify());
         let (plugin_events, mut received) = mpsc::unbounded();
         cx.spawn_in(window, async move |this, cx| {
             while let Some((index, event)) = received.next().await {
@@ -131,7 +139,7 @@ impl Viewer {
             selection: Selection::default(),
             over_link: false,
             list: UniformListScrollHandle::new(),
-            page: ScrollHandle::new(),
+            page,
             loading: false,
             reload_pending: false,
             show_issues: false,
@@ -142,13 +150,12 @@ impl Viewer {
             copy_menu: None,
             editor,
             neovim: Editor::available(),
-            reading: false,
             editing: None,
             repository: None,
             plugin_events,
             chat: None,
             palette: None,
-            _subscriptions: [subscription, editor_exit],
+            _subscriptions: [subscription, editor_events, editor_changes],
         };
         this.reload(cx);
         this.query.update(cx, |input, cx| input.focus(window, cx));
@@ -571,7 +578,7 @@ impl Viewer {
                         .child(if entry.database_row {
                             entry.context.clone()
                         } else {
-                            entry.kind.label().into()
+                            self.file_label(entry, cx)
                         }),
                 )
                 .child(
@@ -595,7 +602,11 @@ impl Viewer {
                         .border_color(rgb(0xd8dfe8))
                         .pt_5()
                         .line_height(px(24.))
-                        .child(self.document_text(entry, cx)),
+                        .child(if self.editing.is_some() {
+                            self.editor.clone().into_any_element()
+                        } else {
+                            self.document_text(entry, cx).into_any_element()
+                        }),
                 );
         } else {
             let (title, hint) = if self.loading {
@@ -639,6 +650,22 @@ impl Viewer {
             .when_some(self.link_status.clone(), |d, message| {
                 d.child(div().px_4().py_2().bg(rgb(INDEX)).text_sm().child(message))
             })
+            .children(self.editor_status(cx))
+    }
+
+    fn file_label(&self, entry: &Entry, cx: &Context<Self>) -> String {
+        let mut label = entry.kind.label().to_owned();
+        if self.editing.is_some() {
+            let editor = self.editor.read(cx);
+            for part in [editor.mode_label(), editor.modified().then_some("Unsaved")]
+                .into_iter()
+                .flatten()
+            {
+                label.push_str(" · ");
+                label.push_str(part);
+            }
+        }
+        label
     }
 }
 
@@ -677,11 +704,17 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &Quit, window, cx| this.confirm_quit(window, cx)))
             .on_action(cx.listener(|this, _: &Close, window, cx| this.confirm_quit(window, cx)))
             .child(self.index(cx))
-            .child(if self.editing.is_some() {
-                self.editing_area(cx)
-            } else {
-                self.reader(cx)
-            })
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if this.editing.is_some()
+                    && this.focus.is_focused(window)
+                    && this
+                        .editor
+                        .update(cx, |editor, cx| editor.key_down(event, cx))
+                {
+                    cx.stop_propagation();
+                }
+            }))
+            .child(self.reader(cx))
             .when_some(self.chat.as_ref(), |d, (_, chat, _)| d.child(chat.clone()))
             .when_some(self.copy_menu.as_ref(), |d, menu| d.child(menu.overlay()))
             .when_some(self.palette.as_ref(), |d, opened| {
