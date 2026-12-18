@@ -10,7 +10,6 @@ fn fixture() -> (TempDir, Locations) {
         claude: home.join(".claude"),
         codex: home.join(".codex"),
         pi: home.join(".pi/agent"),
-        passe_plugins: home.join(".task/plugins"),
         projects: vec![],
         home,
     };
@@ -117,27 +116,38 @@ fn missing_roots_are_empty_and_bad_sources_do_not_hide_good_entries() {
 }
 
 #[test]
-fn finds_installed_and_source_passe_skills_without_scanning_staging_dirs() {
+fn discovers_configured_skill_roots_on_refresh() {
     let (_dir, p) = fixture();
-    let owner = p.home.join("development/repos/axkirillov");
-    let plugins = owner.join("passe-plugins");
+    let installed = p.home.join("custom/plugins");
+    let source = p.home.join("source");
     for dir in [
-        plugins.join("cleanup"),
-        owner.join("passe/plugins/login"),
-        p.passe_plugins.join("merge"),
-        p.passe_plugins.join(".installing-example"),
+        source.join("cleanup"),
+        source.join("login"),
+        installed.join("merge"),
+        installed.join(".installing-example"),
     ] {
         file(dir.join("index.ts"), "export {};");
         file(dir.join("skills/one/SKILL.md"), "# One");
     }
     file(
-        p.passe_plugins.join("other/skills/extra/SKILL.md"),
+        installed.join("other/skills/extra/SKILL.md"),
         "# Missing entry point",
     );
-    symlink(plugins.join("cleanup"), p.passe_plugins.join("cleanup")).unwrap();
+    symlink(source.join("cleanup"), installed.join("cleanup")).unwrap();
+    file(p.home.join("local/notes/SKILL.md"), "# Notes");
+    assert!(load(&p).entries.is_empty());
+    let config = p.home.join(".config/memento/skills.json");
+    file(
+        config.clone(),
+        r#"[
+            {"path":"~/custom/plugins/*/skills","label":"Passe plugin","requires":"index.ts"},
+            {"path":"~/source/*/skills","label":"Source"},
+            {"path":"~/local","label":"Local"}
+        ]"#,
+    );
     let catalog = load(&p);
     assert!(catalog.issues.is_empty());
-    assert_eq!(catalog.entries.len(), 3);
+    assert_eq!(catalog.entries.len(), 4);
     let matches = catalog.matches("passe cleanup", Some(Kind::Skill));
     assert_eq!(matches.len(), 1);
     let entry = &catalog.entries[matches[0]];
@@ -145,4 +155,17 @@ fn finds_installed_and_source_passe_skills_without_scanning_staging_dirs() {
     assert_eq!(entry.sources.len(), 2);
     assert_eq!(catalog.matches("source login", None).len(), 1);
     assert_eq!(catalog.matches("plugin merge", None).len(), 1);
+    file(config, "[]");
+    assert!(load(&p).entries.is_empty());
+}
+
+#[test]
+fn broken_skill_config_keeps_builtin_sources_visible() {
+    let (_dir, p) = fixture();
+    file(p.pi.join("skills/test/SKILL.md"), "# Visible");
+    file(p.home.join(".config/memento/skills.json"), "invalid");
+    let catalog = load(&p);
+    assert_eq!(catalog.entries.len(), 1);
+    assert_eq!(catalog.issues.len(), 1);
+    assert!(catalog.issues[0].contains("skills.json"));
 }

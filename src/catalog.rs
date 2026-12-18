@@ -119,7 +119,6 @@ pub struct Locations {
     pub claude: PathBuf,
     pub codex: PathBuf,
     pub pi: PathBuf,
-    pub passe_plugins: PathBuf,
     pub projects: Vec<PathBuf>,
 }
 
@@ -140,11 +139,6 @@ impl Locations {
             claude: configured("CLAUDE_CONFIG_DIR", ".claude"),
             codex: configured("CODEX_HOME", ".codex"),
             pi: configured("PI_CODING_AGENT_DIR", ".pi/agent"),
-            passe_plugins: std::env::var_os("RELAY_QUEUE_DIR")
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-                .and_then(|queue| queue.parent().map(|dir| dir.join("task/plugins")))
-                .unwrap_or_else(|| home.join(".task/plugins")),
             projects,
             home,
         }
@@ -289,13 +283,59 @@ impl Scanner {
         }
     }
 
-    fn passe_plugins(&mut self, root: &Path, context: &str) {
-        for plugin in self.children(root) {
-            let name = plugin.file_name().unwrap_or_default().to_string_lossy();
-            if name.starts_with('.') || !plugin.join("index.ts").is_file() {
+    fn configured_skills(&mut self, home: &Path) {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Source {
+            label: String,
+            path: String,
+            requires: Option<String>,
+        }
+
+        let config = home.join(".config/memento/skills.json");
+        let text = match read_text(&config) {
+            Ok((text, _)) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return,
+            Err(e) => return self.issue(&config, e),
+        };
+        let sources = match serde_json::from_str::<Vec<Source>>(&text) {
+            Ok(sources) => sources,
+            Err(e) => return self.issue(&config, e),
+        };
+        for source in sources {
+            let path = source.path.as_str();
+            let root = |s: &str| match s.strip_prefix("~/") {
+                Some(rest) => home.join(rest),
+                None => PathBuf::from(s),
+            };
+            if !path.starts_with("~/") && !Path::new(path).is_absolute() {
+                self.issue(&config, "skill paths must begin with ~/ or /");
                 continue;
             }
-            self.skills(&plugin.join("skills"), &format!("{context} {name}"));
+            if !path.contains('*') && source.requires.is_none() {
+                self.skills(&root(path), &source.label);
+                continue;
+            }
+            let Some((parent, suffix)) = path.split_once("/*/") else {
+                self.issue(&config, "expected a single /*/ in the skill path");
+                continue;
+            };
+            if parent.contains('*') || suffix.contains('*') || suffix.starts_with('/') {
+                self.issue(&config, "invalid skill path pattern");
+                continue;
+            }
+            for dir in self.children(&root(&format!("{parent}/"))) {
+                let name = dir.file_name().unwrap_or_default().to_string_lossy();
+                if name.starts_with('.') || !dir.is_dir() {
+                    continue;
+                }
+                if let Some(marker) = &source.requires
+                    && !dir.join(marker).is_file()
+                {
+                    continue;
+                }
+                self.skills(&dir.join(suffix), &format!("{} {name}", source.label));
+            }
         }
     }
 
@@ -404,12 +444,8 @@ pub fn load(paths: &Locations) -> Catalog {
             scan.project(&root);
         }
     }
-    scan.passe_plugins(&paths.passe_plugins, "Passe plugin");
-    let owner = repos.join("axkirillov");
-    scan.passe_plugins(&owner.join("passe-plugins"), "Passe plugin source");
-    scan.passe_plugins(&owner.join("passe/plugins"), "Passe plugin source");
-    scan.skills(&owner.join("passe/agent/skills"), "Passe agent");
-    let instructions = owner.join("agent-instructions");
+    scan.configured_skills(&paths.home);
+    let instructions = repos.join("axkirillov/agent-instructions");
     scan.skills(&instructions.join("shared"), "Shared skills");
     for project in scan
         .children(&instructions)

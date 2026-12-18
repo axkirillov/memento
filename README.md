@@ -24,7 +24,14 @@ cargo run --release -- /path/to/project
 - **Instructions:** global `CLAUDE.md` for Claude, `AGENTS.md` and `AGENTS.override.md` for Codex, and `AGENTS.md` or `CLAUDE.md` for Pi. At project roots, Memento checks those names plus `CLAUDE.local.md`, `.claude/CLAUDE.md` and `.pi/AGENTS.md`.
 - **Skills:** `SKILL.md` in the Claude, Codex, Pi and `~/.agents/skills` directories, including Codex system skills. Also includes the corresponding project skill directories and the shared and project collections in `~/development/repos/axkirillov/agent-instructions`.
 
-Memento also indexes skills in installed Passe plugins under `~/.task/plugins/<plugin>/skills`. It follows Passe’s task directory when `RELAY_QUEUE_DIR` is set. Under `~/development/repos/axkirillov`, it reads plugin sources in `passe-plugins` and `passe/plugins` and the bundled skills in `passe/agent/skills`. Each plugin needs an `index.ts` entry point. Hidden installation directories are skipped.
+Additional skill folders are configured in `~/.config/memento/skills.json`. Refresh the catalog after editing it. Each path points to a directory of skill folders and starts with `~/` or `/`. A single `/*/` matches visible child directories. The optional `requires` field checks for a file inside each matched child.
+
+```json
+[
+  {"label": "Passe plugin", "path": "~/.task/plugins/*/skills", "requires": "index.ts"},
+  {"label": "Personal", "path": "~/notes/skills"}
+]
+```
 
 Memento checks the current directory, any project directories passed on the command line and Git repositories at `~/development/repos/<owner>/<repo>`. It does not recursively crawl your home directory or every file in a repository. `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `PI_CODING_AGENT_DIR` override the default provider paths. Symlinked files and skill directories are supported; paths that resolve to the same file share one entry.
 
