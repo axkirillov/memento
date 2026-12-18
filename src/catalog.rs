@@ -8,6 +8,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::UNIX_EPOCH;
 
 mod codex;
+mod config;
+
+pub use config::Locations;
 
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -110,38 +113,6 @@ impl Catalog {
             })
             .map(|(index, _)| index)
             .collect()
-    }
-}
-
-#[derive(Clone)]
-pub struct Locations {
-    pub home: PathBuf,
-    pub claude: PathBuf,
-    pub codex: PathBuf,
-    pub pi: PathBuf,
-    pub projects: Vec<PathBuf>,
-}
-
-impl Locations {
-    pub fn local() -> Self {
-        let home = std::env::home_dir().expect("Memento needs a home directory");
-        let configured = |key, default| {
-            std::env::var_os(key)
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join(default))
-        };
-        let mut projects: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
-        if let Ok(cwd) = std::env::current_dir() {
-            projects.push(cwd);
-        }
-        Self {
-            claude: configured("CLAUDE_CONFIG_DIR", ".claude"),
-            codex: configured("CODEX_HOME", ".codex"),
-            pi: configured("PI_CODING_AGENT_DIR", ".pi/agent"),
-            projects,
-            home,
-        }
     }
 }
 
@@ -271,93 +242,129 @@ impl Scanner {
         }
     }
 
-    fn skills(&mut self, root: &Path, context: &str) {
-        for path in self.children(root).into_iter().filter(|p| p.is_dir()) {
-            if path.file_name() == Some(OsStr::new(".system")) {
-                for system in self.children(&path) {
-                    self.file(&system.join("SKILL.md"), Kind::Skill, context);
+    fn expand(&mut self, pattern: &Path) -> Vec<(PathBuf, String)> {
+        let mut paths = vec![(PathBuf::new(), String::new())];
+        for part in pattern {
+            if part == "*" {
+                let mut matches = Vec::new();
+                for (root, _) in paths {
+                    for child in self.children(&root) {
+                        let name = child.file_name().unwrap_or_default().to_string_lossy();
+                        if !name.starts_with('.') && child.is_dir() {
+                            let name = name.into_owned();
+                            matches.push((child, name));
+                        }
+                    }
                 }
+                paths = matches;
+            } else if part.to_string_lossy().contains('*') {
+                self.issue(pattern, "a wildcard must occupy a whole path component");
+                return Vec::new();
             } else {
-                self.file(&path.join("SKILL.md"), Kind::Skill, context);
+                for (path, _) in &mut paths {
+                    path.push(part);
+                }
+            }
+        }
+        paths
+    }
+
+    fn roots(&mut self, paths: &Locations, pattern: &str) -> Vec<(PathBuf, String)> {
+        match paths.resolve(pattern) {
+            Some(path) => self.expand(&path),
+            None => {
+                self.issue(&paths.config_path(), format!("invalid root {pattern:?}"));
+                Vec::new()
             }
         }
     }
 
-    fn configured_skills(&mut self, home: &Path) {
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Source {
-            label: String,
-            path: String,
-            requires: Option<String>,
+    fn documents(&mut self, root: &Path, label: &str, instructions: &[String], skills: &[String]) {
+        for name in instructions {
+            self.file(&root.join(name), Kind::Instruction, label);
         }
-
-        let config = home.join(".config/memento/skills.json");
-        let text = match read_text(&config) {
-            Ok((text, _)) => text,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return,
-            Err(e) => return self.issue(&config, e),
-        };
-        let sources = match serde_json::from_str::<Vec<Source>>(&text) {
-            Ok(sources) => sources,
-            Err(e) => return self.issue(&config, e),
-        };
-        for source in sources {
-            let path = source.path.as_str();
-            let root = |s: &str| match s.strip_prefix("~/") {
-                Some(rest) => home.join(rest),
-                None => PathBuf::from(s),
-            };
-            if !path.starts_with("~/") && !Path::new(path).is_absolute() {
-                self.issue(&config, "skill paths must begin with ~/ or /");
-                continue;
-            }
-            if !path.contains('*') && source.requires.is_none() {
-                self.skills(&root(path), &source.label);
-                continue;
-            }
-            let Some((parent, suffix)) = path.split_once("/*/") else {
-                self.issue(&config, "expected a single /*/ in the skill path");
-                continue;
-            };
-            if parent.contains('*') || suffix.contains('*') || suffix.starts_with('/') {
-                self.issue(&config, "invalid skill path pattern");
-                continue;
-            }
-            for dir in self.children(&root(&format!("{parent}/"))) {
-                let name = dir.file_name().unwrap_or_default().to_string_lossy();
-                if name.starts_with('.') || !dir.is_dir() {
-                    continue;
+        for folder in skills {
+            for path in self.children(&root.join(folder)) {
+                if path.is_dir() {
+                    self.file(&path.join("SKILL.md"), Kind::Skill, label);
                 }
-                if let Some(marker) = &source.requires
-                    && !dir.join(marker).is_file()
-                {
-                    continue;
-                }
-                self.skills(&dir.join(suffix), &format!("{} {name}", source.label));
             }
         }
     }
 
-    fn project(&mut self, root: &Path) {
-        let context = root.file_name().unwrap_or_default().to_string_lossy();
-        for relative in [
-            "CLAUDE.md",
-            "CLAUDE.local.md",
-            "AGENTS.md",
-            "AGENTS.override.md",
-            ".claude/CLAUDE.md",
-            ".pi/AGENTS.md",
-        ] {
-            self.file(&root.join(relative), Kind::Instruction, &context);
+    fn databases(&mut self, root: &Path) {
+        for db in self.children(root) {
+            let name = db.file_name().unwrap_or_default().to_string_lossy();
+            if name
+                .strip_prefix("memories_")
+                .and_then(|n| n.strip_suffix(".sqlite"))
+                .is_some_and(|n| n.parse::<u32>().is_ok())
+            {
+                match codex::read(&db) {
+                    Ok(entries) => self.catalog.entries.extend(entries),
+                    Err(error) => self.issue(&db, error),
+                }
+            }
         }
-        for relative in [
-            ".claude/skills",
-            ".agents/skills",
-            ".codex/skills",
-            ".pi/skills",
-        ] {
-            self.skills(&root.join(relative), &context);
+    }
+
+    fn source(&mut self, paths: &Locations, source: &config::Source) {
+        let override_path = source
+            .env
+            .as_ref()
+            .and_then(std::env::var_os)
+            .filter(|value| !value.is_empty());
+        let roots = match override_path {
+            Some(path) => vec![(PathBuf::from(path), String::new())],
+            None => self.roots(paths, &source.path),
+        };
+        for (root, name) in roots {
+            if let Some(marker) = &source.requires
+                && !root.join(marker).is_file()
+            {
+                continue;
+            }
+            let label = match &source.label {
+                Some(label) if !name.is_empty() => format!("{label} {name}"),
+                Some(label) => label.clone(),
+                None => root.file_name().unwrap_or_default().to_string_lossy().into(),
+            };
+            for folder in &source.memories {
+                for (dir, project) in self.expand(&root.join(folder)) {
+                    if project.is_empty() {
+                        self.markdown_tree(&dir, &label);
+                    } else {
+                        self.markdown_tree(&dir, &format!("{label} / {project}"));
+                    }
+                }
+            }
+            if source.codex_databases {
+                self.databases(&root);
+            }
+            self.documents(&root, &label, &source.instructions, &source.skills);
+        }
+    }
+
+    fn projects(&mut self, paths: &Locations, config: &config::Projects) {
+        let mut projects = paths.projects.clone();
+        if config.current_directory {
+            projects.extend(paths.cwd.clone());
+        }
+        for pattern in &config.repositories {
+            for (root, _) in self.roots(paths, pattern) {
+                if root.join(".git").exists() {
+                    projects.push(root);
+                }
+            }
+        }
+        let mut seen = HashSet::new();
+        for root in projects {
+            if !root.is_dir() {
+                self.issue(&root, "project directory not found");
+            } else if seen.insert(root.clone()) {
+                let label = root.file_name().unwrap_or_default().to_string_lossy();
+                self.documents(&root, &label, &config.instructions, &config.skills);
+            }
         }
     }
 }
@@ -383,80 +390,17 @@ fn document_title(body: &str) -> Option<&str> {
 
 pub fn load(paths: &Locations) -> Catalog {
     let mut scan = Scanner::default();
-    for project in scan
-        .children(&paths.claude.join("projects"))
-        .into_iter()
-        .filter(|p| p.is_dir())
-    {
-        scan.markdown_tree(
-            &project.join("memory"),
-            &format!(
-                "Claude / {}",
-                project.file_name().unwrap_or_default().to_string_lossy()
-            ),
-        );
-    }
-    scan.markdown_tree(&paths.codex.join("memories"), "Codex");
-    for db in scan.children(&paths.codex) {
-        let name = db.file_name().unwrap_or_default().to_string_lossy();
-        if name
-            .strip_prefix("memories_")
-            .and_then(|n| n.strip_suffix(".sqlite"))
-            .is_some_and(|n| n.parse::<u32>().is_ok())
-        {
-            match codex::read(&db) {
-                Ok(entries) => scan.catalog.entries.extend(entries),
-                Err(error) => scan.issue(&db, error),
-            }
+    let config = match paths.config() {
+        Ok(config) => config,
+        Err(error) => {
+            scan.issue(&paths.config_path(), error);
+            return scan.catalog;
         }
+    };
+    for source in &config.sources {
+        scan.source(paths, source);
     }
-    for (root, files, context) in [
-        (&paths.claude, &["CLAUDE.md"][..], "Claude"),
-        (
-            &paths.codex,
-            &["AGENTS.override.md", "AGENTS.md"][..],
-            "Codex",
-        ),
-        (&paths.pi, &["AGENTS.md", "CLAUDE.md"][..], "Pi"),
-    ] {
-        for name in files {
-            scan.file(&root.join(name), Kind::Instruction, context);
-        }
-        scan.skills(&root.join("skills"), context);
-    }
-    scan.skills(&paths.home.join(".agents/skills"), "Agent skills");
-    let repos = paths.home.join("development/repos");
-    let mut projects = paths.projects.clone();
-    for owner in scan.children(&repos).into_iter().filter(|p| p.is_dir()) {
-        projects.extend(
-            scan.children(&owner)
-                .into_iter()
-                .filter(|p| p.join(".git").exists()),
-        );
-    }
-    let mut seen = HashSet::new();
-    for root in projects {
-        if !root.is_dir() {
-            scan.issue(&root, "project directory not found");
-            continue;
-        }
-        if seen.insert(root.clone()) {
-            scan.project(&root);
-        }
-    }
-    scan.configured_skills(&paths.home);
-    let instructions = repos.join("axkirillov/agent-instructions");
-    scan.skills(&instructions.join("shared"), "Shared skills");
-    for project in scan
-        .children(&instructions)
-        .into_iter()
-        .filter(|p| p.is_dir())
-    {
-        scan.skills(
-            &project.join("skills"),
-            &project.file_name().unwrap_or_default().to_string_lossy(),
-        );
-    }
+    scan.projects(paths, &config.projects);
     scan.catalog.entries.sort_by(|a, b| {
         b.updated
             .cmp(&a.updated)

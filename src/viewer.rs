@@ -128,7 +128,7 @@ impl Viewer {
             false
         });
         let mut this = Self {
-            plugins: plugins::load(&paths.home),
+            plugins: plugins::load(paths.plugin_roots()),
             paths,
             catalog: Arc::default(),
             visible: vec![],

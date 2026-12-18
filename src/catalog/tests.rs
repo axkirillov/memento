@@ -7,9 +7,8 @@ fn fixture() -> (TempDir, Locations) {
     let dir = tempdir().unwrap();
     let home = dir.path().to_owned();
     let paths = Locations {
-        claude: home.join(".claude"),
-        codex: home.join(".codex"),
-        pi: home.join(".pi/agent"),
+        cwd: None,
+        bundle: Some(home.join("App/Contents")),
         projects: vec![],
         home,
     };
@@ -25,12 +24,15 @@ fn file(path: PathBuf, text: &str) {
 fn scans_only_recognized_sources_and_searches_linked_paths_once() {
     let (_dir, p) = fixture();
     file(
-        p.claude.join("projects/demo/memory/topic.md"),
+        p.home.join(".claude/projects/demo/memory/topic.md"),
         "---\nname: Branch policy\n---\nRebase locally.",
     );
-    file(p.claude.join("projects/demo/session.jsonl"), "not memory");
-    file(p.codex.join("memories/MEMORY.md"), "# Compiled notes");
-    file(p.claude.join("CLAUDE.md"), "# Global instruction");
+    file(
+        p.home.join(".claude/projects/demo/session.jsonl"),
+        "not memory",
+    );
+    file(p.home.join(".codex/memories/MEMORY.md"), "# Compiled notes");
+    file(p.home.join(".claude/CLAUDE.md"), "# Global instruction");
     let project = p.home.join("development/repos/owner/repo");
     fs::create_dir_all(project.join(".git")).unwrap();
     file(project.join("AGENTS.md"), "# Repo instruction");
@@ -38,15 +40,15 @@ fn scans_only_recognized_sources_and_searches_linked_paths_once() {
         p.home.join(".agents/skills/navigate/SKILL.md"),
         "# Navigate",
     );
-    fs::create_dir_all(p.pi.join("skills")).unwrap();
+    fs::create_dir_all(p.home.join(".pi/agent/skills")).unwrap();
     symlink(
         p.home.join(".agents/skills/navigate"),
-        p.pi.join("skills/alias"),
+        p.home.join(".pi/agent/skills/alias"),
     )
     .unwrap();
     symlink(
-        p.claude.join("projects/demo/memory"),
-        p.claude.join("projects/demo/memory/loop"),
+        p.home.join(".claude/projects/demo/memory"),
+        p.home.join(".claude/projects/demo/memory/loop"),
     )
     .unwrap();
     let catalog = load(&p);
@@ -62,10 +64,14 @@ fn scans_only_recognized_sources_and_searches_linked_paths_once() {
 
 #[test]
 fn reads_live_and_checkpointed_codex_with_a_quoted_path() {
-    let (_dir, mut p) = fixture();
-    p.codex = p.home.join("Codex #1?");
-    fs::create_dir_all(&p.codex).unwrap();
-    let db = p.codex.join("memories_1.sqlite");
+    let (_dir, p) = fixture();
+    file(
+        p.config_path(),
+        r##"{"sources":[{"path":"~/Codex #1?","codex_databases":true}]}"##,
+    );
+    let root = p.home.join("Codex #1?");
+    fs::create_dir_all(&root).unwrap();
+    let db = root.join("memories_1.sqlite");
     let writer = Connection::open(&db).unwrap();
     writer.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE stage1_outputs(thread_id TEXT, rollout_slug TEXT, raw_memory TEXT, rollout_summary TEXT, source_updated_at INTEGER); INSERT INTO stage1_outputs VALUES ('thread-1',NULL,'raw note','summary note',100), ('thread-2','Empty','','',101);").unwrap();
     for catalog in [load(&p), {
@@ -107,8 +113,8 @@ fn missing_roots_are_empty_and_bad_sources_do_not_hide_good_entries() {
     let (_dir, p) = fixture();
     let empty = load(&p);
     assert!(empty.entries.is_empty() && empty.issues.is_empty());
-    file(p.codex.join("memories_1.sqlite"), "not sqlite");
-    file(p.pi.join("skills/test/SKILL.md"), "# Still visible");
+    file(p.home.join(".codex/memories_1.sqlite"), "not sqlite");
+    file(p.home.join(".pi/agent/skills/test/SKILL.md"), "# Good");
     let partial = load(&p);
     assert_eq!(partial.entries.len(), 1);
     assert_eq!(partial.issues.len(), 1);
@@ -136,14 +142,14 @@ fn discovers_configured_skill_roots_on_refresh() {
     symlink(source.join("cleanup"), installed.join("cleanup")).unwrap();
     file(p.home.join("local/notes/SKILL.md"), "# Notes");
     assert!(load(&p).entries.is_empty());
-    let config = p.home.join(".config/memento/skills.json");
+    let config = p.config_path();
     file(
         config.clone(),
-        r#"[
-            {"path":"~/custom/plugins/*/skills","label":"Passe plugin","requires":"index.ts"},
-            {"path":"~/source/*/skills","label":"Source"},
-            {"path":"~/local","label":"Local"}
-        ]"#,
+        r#"{"sources":[
+            {"path":"~/custom/plugins/*","label":"Passe plugin","requires":"index.ts","skills":["skills"]},
+            {"path":"~/source/*","label":"Source","skills":["skills"]},
+            {"path":"~/local","label":"Local","skills":["."]}
+        ]}"#,
     );
     let catalog = load(&p);
     assert!(catalog.issues.is_empty());
@@ -155,17 +161,80 @@ fn discovers_configured_skill_roots_on_refresh() {
     assert_eq!(entry.sources.len(), 2);
     assert_eq!(catalog.matches("source login", None).len(), 1);
     assert_eq!(catalog.matches("plugin merge", None).len(), 1);
-    file(config, "[]");
+    file(config, "{}");
     assert!(load(&p).entries.is_empty());
 }
 
 #[test]
-fn broken_skill_config_keeps_builtin_sources_visible() {
+fn broken_config_reports_the_error_without_scanning_other_folders() {
     let (_dir, p) = fixture();
-    file(p.pi.join("skills/test/SKILL.md"), "# Visible");
-    file(p.home.join(".config/memento/skills.json"), "invalid");
+    file(p.home.join(".pi/agent/skills/test/SKILL.md"), "# Private");
+    file(p.config_path(), "invalid");
     let catalog = load(&p);
-    assert_eq!(catalog.entries.len(), 1);
+    assert!(catalog.entries.is_empty());
     assert_eq!(catalog.issues.len(), 1);
-    assert!(catalog.issues[0].contains("skills.json"));
+    assert!(catalog.issues[0].contains("config.json"));
+    assert!(p.plugin_roots().is_empty());
+}
+
+#[test]
+fn config_replaces_every_default_and_controls_project_discovery() {
+    let (_dir, mut p) = fixture();
+    p.cwd = Some(p.home.join("current"));
+    p.projects.push(p.home.join("explicit"));
+    for path in [
+        ".claude/CLAUDE.md",
+        ".codex/memories/notes.md",
+        ".codex/skills/.system/one/SKILL.md",
+        ".agents/skills/one/SKILL.md",
+        "development/repos/owner/repo/AGENTS.md",
+        "current/AGENTS.md",
+        "explicit/AGENTS.md",
+        "custom/topics/demo/notes/session.md",
+        "custom/rules/TEAM.md",
+        "custom/tools/test/SKILL.md",
+        "code/repo/policy.md",
+        "code/repo/tools/debug/SKILL.md",
+        "code/other/policy.md",
+        "current/policy.md",
+        "explicit/policy.md",
+    ] {
+        file(p.home.join(path), path);
+    }
+    file(p.home.join("development/repos/owner/repo/.git"), "");
+    file(p.home.join("code/repo/.git"), "");
+    assert_eq!(load(&p).entries.len(), 7);
+    assert_eq!(p.plugin_roots().len(), 2);
+    file(
+        p.config_path(),
+        r#"{
+            "sources": [{
+                "path": "~/custom",
+                "memories": ["topics/*/notes"],
+                "instructions": ["rules/TEAM.md"],
+                "skills": ["tools"]
+            }],
+            "projects": {
+                "repositories": ["~/code/*"],
+                "instructions": ["policy.md"],
+                "skills": ["tools"]
+            },
+            "plugins": ["~/extensions", "@bundle/extras"]
+        }"#,
+    );
+    let catalog = load(&p);
+    assert!(catalog.issues.is_empty());
+    assert_eq!(catalog.entries.len(), 6);
+    assert_eq!(catalog.matches("demo", Some(Kind::Memory)).len(), 1);
+    assert_eq!(catalog.matches("team", Some(Kind::Instruction)).len(), 1);
+    assert_eq!(catalog.matches("explicit policy", None).len(), 1);
+    assert_eq!(catalog.matches("tools", Some(Kind::Skill)).len(), 2);
+    assert_eq!(catalog.matches("repo policy", None).len(), 1);
+    assert_eq!(
+        p.plugin_roots(),
+        [p.home.join("extensions"), p.home.join("App/Contents/extras")]
+    );
+    file(p.config_path(), "{}");
+    assert!(load(&p).entries.is_empty());
+    assert!(p.plugin_roots().is_empty());
 }

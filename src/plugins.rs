@@ -184,13 +184,7 @@ impl Plugin {
     }
 }
 
-pub fn load(home: &Path) -> Vec<Plugin> {
-    let mut roots = vec![home.join(".config/memento/plugins")];
-    if let Ok(executable) = std::env::current_exe()
-        && let Some(contents) = executable.parent().and_then(Path::parent)
-    {
-        roots.push(contents.join("Resources/plugins"));
-    }
+pub fn load(roots: Vec<PathBuf>) -> Vec<Plugin> {
     let mut plugins: Vec<Plugin> = vec![];
     for root in roots {
         let Ok(directories) = std::fs::read_dir(root) else {

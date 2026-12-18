@@ -1,0 +1,36 @@
+{
+  "sources": [
+    {
+      "label": "Claude",
+      "path": "~/.claude",
+      "env": "CLAUDE_CONFIG_DIR",
+      "memories": ["projects/*/memory"],
+      "instructions": ["CLAUDE.md"],
+      "skills": ["skills"]
+    },
+    {
+      "label": "Codex",
+      "path": "~/.codex",
+      "env": "CODEX_HOME",
+      "memories": ["memories"],
+      "codex_databases": true,
+      "instructions": ["AGENTS.override.md", "AGENTS.md"],
+      "skills": ["skills", "skills/.system"]
+    },
+    {
+      "label": "Pi",
+      "path": "~/.pi/agent",
+      "env": "PI_CODING_AGENT_DIR",
+      "instructions": ["AGENTS.md", "CLAUDE.md"],
+      "skills": ["skills"]
+    },
+    {"label": "Agent skills", "path": "~/.agents", "skills": ["skills"]}
+  ],
+  "projects": {
+    "current_directory": true,
+    "repositories": ["~/development/repos/*/*"],
+    "instructions": ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md", ".claude/CLAUDE.md", ".pi/AGENTS.md"],
+    "skills": [".claude/skills", ".agents/skills", ".codex/skills", ".codex/skills/.system", ".pi/skills"]
+  },
+  "plugins": ["~/.config/memento/plugins", "@bundle/Resources/plugins"]
+}

@@ -17,23 +17,25 @@ The app bundle can be moved to `~/Applications`. For a project outside the defau
 cargo run --release -- /path/to/project
 ```
 
-## What appears
+## Folder configuration
 
-- **Claude memories:** Markdown inside `~/.claude/projects/*/memory/`, including `MEMORY.md` and linked topic files in that directory.
-- **Codex memories:** Markdown under `~/.codex/memories/`, plus raw memories and rollout summaries from the `stage1_outputs` table in `~/.codex/memories_<number>.sqlite`. Each database entry identifies its thread. A schema the app cannot read appears under **View source issues**.
-- **Instructions:** global `CLAUDE.md` for Claude, `AGENTS.md` and `AGENTS.override.md` for Codex, and `AGENTS.md` or `CLAUDE.md` for Pi. At project roots, Memento checks those names plus `CLAUDE.local.md`, `.claude/CLAUDE.md` and `.pi/AGENTS.md`.
-- **Skills:** `SKILL.md` in the Claude, Codex, Pi and `~/.agents/skills` directories, including Codex system skills. Also includes the corresponding project skill directories and the shared and project collections in `~/development/repos/axkirillov/agent-instructions`.
+Memento reads `~/.config/memento/config.json`. If it is absent, Memento uses the bundled [config.json](config.json). Copy that file to keep the standard folders and edit them. A custom file replaces the whole list. Omitted sections are empty, and `{}` disables discovery. Invalid JSON appears under **View source issues**. Refresh to reload catalog folders. Reopen Memento after changing app plugin folders.
 
-Additional skill folders are configured in `~/.config/memento/skills.json`. Refresh the catalog after editing it. Each path points to a directory of skill folders and starts with `~/` or `/`. A single `/*/` matches visible child directories. The optional `requires` field checks for a file inside each matched child.
+Each source has a `path` beginning with `~/` or `/`. The optional `env` names an environment variable that overrides that path when nonempty. Use `*` for one visible directory level in a source path, memory path or repository pattern. A source with `requires` only matches folders containing that file. For example, this configuration lists only installed Passe skills and the bundled Memento plugins.
 
 ```json
-[
-  {"label": "Passe plugin", "path": "~/.task/plugins/*/skills", "requires": "index.ts"},
-  {"label": "Personal", "path": "~/notes/skills"}
-]
+{
+  "sources": [
+    {"label": "Passe plugin", "path": "~/.task/plugins/*", "requires": "index.ts", "skills": ["skills"]}
+  ],
+  "plugins": ["@bundle/Resources/plugins"]
+}
 ```
 
-Memento checks the current directory, any project directories passed on the command line and Git repositories at `~/development/repos/<owner>/<repo>`. It does not recursively crawl your home directory or every file in a repository. `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `PI_CODING_AGENT_DIR` override the default provider paths. Symlinked files and skill directories are supported; paths that resolve to the same file share one entry.
+- `memories` lists folders of Markdown files relative to the source. Memento searches their subdirectories. Set `codex_databases` to true to also read `stage1_outputs` from `memories_<number>.sqlite` in the source root.
+- `instructions` lists file paths and `skills` lists folders containing `<name>/SKILL.md`, both relative to the source. Use `"."` for the source directory itself. List hidden collections such as `skills/.system` explicitly. Symlinks to the same file share one entry.
+- `projects.repositories` lists Git repository patterns. Memento applies `projects.instructions` and `projects.skills` to each match, to directories passed on the command line and, when `current_directory` is true, to the working directory.
+- `plugins` lists trusted Memento plugin directories in order of precedence. `@bundle/` refers to the app’s `Contents` directory.
 
 ## Editing
 
@@ -59,7 +61,7 @@ The agent changes the Neovim buffer only, through buffer tools. It cannot write 
 
 ## Plugins
 
-The chat and **Commit with a generated message** come from the bundled `agent` plugin (`plugins/agent`). Memento loads plugins from `~/.config/memento/plugins/<name>/` and from `Contents/Resources/plugins/<name>/` inside the app; the first one with a given name wins. A plugin is a directory with a `plugin.json`:
+The chat and **Commit with a generated message** come from the bundled `agent` plugin (`plugins/agent`). By default Memento loads plugins from `~/.config/memento/plugins/<name>/` and from `Contents/Resources/plugins/<name>/` inside the app; the first one with a given name wins. A plugin is a directory with a `plugin.json`:
 
 ```json
 {
