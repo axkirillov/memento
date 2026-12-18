@@ -119,6 +119,7 @@ pub struct Locations {
     pub claude: PathBuf,
     pub codex: PathBuf,
     pub pi: PathBuf,
+    pub passe_plugins: PathBuf,
     pub projects: Vec<PathBuf>,
 }
 
@@ -139,6 +140,11 @@ impl Locations {
             claude: configured("CLAUDE_CONFIG_DIR", ".claude"),
             codex: configured("CODEX_HOME", ".codex"),
             pi: configured("PI_CODING_AGENT_DIR", ".pi/agent"),
+            passe_plugins: std::env::var_os("RELAY_QUEUE_DIR")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .and_then(|queue| queue.parent().map(|dir| dir.join("task/plugins")))
+                .unwrap_or_else(|| home.join(".task/plugins")),
             projects,
             home,
         }
@@ -283,6 +289,16 @@ impl Scanner {
         }
     }
 
+    fn passe_plugins(&mut self, root: &Path, context: &str) {
+        for plugin in self.children(root) {
+            let name = plugin.file_name().unwrap_or_default().to_string_lossy();
+            if name.starts_with('.') || !plugin.join("index.ts").is_file() {
+                continue;
+            }
+            self.skills(&plugin.join("skills"), &format!("{context} {name}"));
+        }
+    }
+
     fn project(&mut self, root: &Path) {
         let context = root.file_name().unwrap_or_default().to_string_lossy();
         for relative in [
@@ -388,7 +404,12 @@ pub fn load(paths: &Locations) -> Catalog {
             scan.project(&root);
         }
     }
-    let instructions = repos.join("axkirillov/agent-instructions");
+    scan.passe_plugins(&paths.passe_plugins, "Passe plugin");
+    let owner = repos.join("axkirillov");
+    scan.passe_plugins(&owner.join("passe-plugins"), "Passe plugin source");
+    scan.passe_plugins(&owner.join("passe/plugins"), "Passe plugin source");
+    scan.skills(&owner.join("passe/agent/skills"), "Passe agent");
+    let instructions = owner.join("agent-instructions");
     scan.skills(&instructions.join("shared"), "Shared skills");
     for project in scan
         .children(&instructions)

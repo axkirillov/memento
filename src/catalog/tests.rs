@@ -10,6 +10,7 @@ fn fixture() -> (TempDir, Locations) {
         claude: home.join(".claude"),
         codex: home.join(".codex"),
         pi: home.join(".pi/agent"),
+        passe_plugins: home.join(".task/plugins"),
         projects: vec![],
         home,
     };
@@ -113,4 +114,35 @@ fn missing_roots_are_empty_and_bad_sources_do_not_hide_good_entries() {
     assert_eq!(partial.entries.len(), 1);
     assert_eq!(partial.issues.len(), 1);
     assert!(partial.issues[0].contains("memories_1.sqlite"));
+}
+
+#[test]
+fn finds_installed_and_source_passe_skills_without_scanning_staging_dirs() {
+    let (_dir, p) = fixture();
+    let owner = p.home.join("development/repos/axkirillov");
+    let plugins = owner.join("passe-plugins");
+    for dir in [
+        plugins.join("cleanup"),
+        owner.join("passe/plugins/login"),
+        p.passe_plugins.join("merge"),
+        p.passe_plugins.join(".installing-example"),
+    ] {
+        file(dir.join("index.ts"), "export {};");
+        file(dir.join("skills/one/SKILL.md"), "# One");
+    }
+    file(
+        p.passe_plugins.join("other/skills/extra/SKILL.md"),
+        "# Missing entry point",
+    );
+    symlink(plugins.join("cleanup"), p.passe_plugins.join("cleanup")).unwrap();
+    let catalog = load(&p);
+    assert!(catalog.issues.is_empty());
+    assert_eq!(catalog.entries.len(), 3);
+    let matches = catalog.matches("passe cleanup", Some(Kind::Skill));
+    assert_eq!(matches.len(), 1);
+    let entry = &catalog.entries[matches[0]];
+    assert_eq!(entry.context, "Passe plugin cleanup");
+    assert_eq!(entry.sources.len(), 2);
+    assert_eq!(catalog.matches("source login", None).len(), 1);
+    assert_eq!(catalog.matches("plugin merge", None).len(), 1);
 }
