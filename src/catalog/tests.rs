@@ -232,7 +232,10 @@ fn config_replaces_every_default_and_controls_project_discovery() {
     assert_eq!(catalog.matches("repo policy", None).len(), 1);
     assert_eq!(
         p.plugin_roots(),
-        [p.home.join("extensions"), p.home.join("App/Contents/extras")]
+        [
+            p.home.join("extensions"),
+            p.home.join("App/Contents/extras")
+        ]
     );
     file(p.config_path(), "{}");
     assert!(load(&p).entries.is_empty());

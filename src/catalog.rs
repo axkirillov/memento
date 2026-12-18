@@ -327,7 +327,11 @@ impl Scanner {
             let label = match &source.label {
                 Some(label) if !name.is_empty() => format!("{label} {name}"),
                 Some(label) => label.clone(),
-                None => root.file_name().unwrap_or_default().to_string_lossy().into(),
+                None => root
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into(),
             };
             for folder in &source.memories {
                 for (dir, project) in self.expand(&root.join(folder)) {
